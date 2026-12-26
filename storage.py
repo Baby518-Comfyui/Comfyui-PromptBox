@@ -284,6 +284,16 @@ def _install_default_thumbnail(filename: str) -> str:
     return f"{THUMBNAIL_PREFIX}{name}" if os.path.isfile(target) else ""
 
 
+def _resolve_variant_thumbnail(raw: str, fallback: str) -> str:
+    """子项缩略图：空则继承卡片；外部 URL 原样；裸文件名安装到用户目录并补前缀。"""
+    name = str(raw or "").strip()
+    if not name:
+        return fallback
+    if name.startswith(("/", "data:")) or "://" in name:
+        return name
+    return _install_default_thumbnail(name) or fallback
+
+
 def _seed_default_prompts(conn: sqlite3.Connection) -> None:
     """首次创建数据库时写入示例提示词；之后删除或编辑不会被重置。"""
     now = _now()
@@ -322,7 +332,7 @@ def _seed_default_prompts(conn: sqlite3.Connection) -> None:
                     subtitle or "",
                     content,
                     negative_content,
-                    thumbnail or thumbnail_url,
+                    _resolve_variant_thumbnail(thumbnail, thumbnail_url),
                 ),
             )
         _sync_prompt_tags(conn, prompt_id, item.get("tags"))
@@ -335,8 +345,14 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
 def _sanitize_thumbnail(url: str) -> str:
     """本地缩略图文件不存在时返回空字符串；外部 URL 原样保留。"""
     url = (url or "").strip()
+    if not url:
+        return ""
     if not url.startswith(THUMBNAIL_PREFIX):
-        return url
+        # 兼容只写文件名（如示例 JSON 里的 1-001.jpg）：补全访问前缀
+        if "/" in url or ":" in url:
+            return url
+        path = os.path.join(get_thumbnail_dir(), url)
+        return f"{THUMBNAIL_PREFIX}{url}" if os.path.isfile(path) else ""
 
     name = url[len(THUMBNAIL_PREFIX):]
     if not name or os.path.basename(name) != name:
@@ -598,6 +614,8 @@ def list_prompts(
         rows = conn.execute(sql, params).fetchall()
         items = [_row_to_dict(row) for row in rows]
         _attach_tags(conn, items)
+        for item in items:
+            item["thumbnail"] = _sanitize_thumbnail(item.get("thumbnail") or "")
         # 缩略图挂在子项上，清失效引用要落到子项表（主键是子项 id）
         _clear_missing_thumbnails(
             conn, "prompt_variants", items, id_key="active_variant_id"
@@ -617,6 +635,8 @@ def _compose_item(conn: sqlite3.Connection, item: dict) -> dict:
             (item["id"],),
         ).fetchall()
     ]
+    for variant in variants:
+        variant["thumbnail"] = _sanitize_thumbnail(variant.get("thumbnail") or "")
     _clear_missing_thumbnails(conn, "prompt_variants", variants)
 
     # 激活序号越界（子项被删到更少）时回落到最后一个，并顺手持久化
