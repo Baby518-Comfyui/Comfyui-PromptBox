@@ -1,0 +1,15 @@
+"""PromptBox：内嵌面板的提示词管理节点。"""
+
+from .nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
+from . import routes as _routes  # noqa: F401  导入即注册 HTTP 路由
+
+__version__ = "1.5.4"
+
+WEB_DIRECTORY = "./web"
+
+__all__ = [
+    "NODE_CLASS_MAPPINGS",
+    "NODE_DISPLAY_NAME_MAPPINGS",
+    "WEB_DIRECTORY",
+    "__version__",
+]
