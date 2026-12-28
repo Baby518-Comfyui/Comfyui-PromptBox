@@ -696,11 +696,33 @@
   z-index: 13;
 }
 
-.pb-preview-title {
+/* 预览标题：只读输入框，可选中复制，但不允许编辑 */
+.pb-root input.pb-preview-title {
+  flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  color: inherit;
+  font-size: calc(16px * var(--pb-font-scale));
+  font-weight: 600;
+  line-height: 1.4;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  cursor: text;
+  user-select: text;
+}
+
+.pb-root input.pb-preview-title:focus {
+  border: none;
+  outline: none;
+}
+
+/* 右侧操作区不再参与弹性伸展，把标题撑到剩余全部宽度
+   （必须比 .pb-editor-head-actions 更具体，否则会被后面的同名 flex 规则覆盖） */
+.pb-editor-head-actions.pb-preview-actions {
+  flex: 0 0 auto;
 }
 
 .pb-preview-field-head {

@@ -563,7 +563,7 @@ export function createEditor(ctx) {
 
   async function openPreview(prompt) {
     state.previewPrompt = prompt;
-    els.previewTitle.textContent = prompt.title || "(无标题)";
+    els.previewTitle.value = prompt.title || "(无标题)";
     els.previewTags.innerHTML = "";
     for (const tag of prompt.tags || []) {
       els.previewTags.appendChild(buildTagChip(tag));
@@ -722,7 +722,7 @@ export function createEditor(ctx) {
       });
       const saved = result.prompt;
       state.previewPrompt = saved;
-      els.previewTitle.textContent = saved.title || "(无标题)";
+      els.previewTitle.value = saved.title || "(无标题)";
       if (Number(state.selectedId) === saved.id) {
         ctx.applySelection(saved.id, saved.content, saved.negative_content);
       }

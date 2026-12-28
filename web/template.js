@@ -229,8 +229,8 @@ export const PANEL_HTML = `
     </div>
     <div class="pb-editor pb-preview" hidden>
       <div class="pb-editor-head">
-        <span class="pb-editor-title pb-preview-title">预览提示词</span>
-        <div class="pb-editor-head-actions">
+        <input class="pb-editor-title pb-preview-title" type="text" readonly />
+        <div class="pb-editor-head-actions pb-preview-actions">
           <span class="pb-preview-message"></span>
           <button class="pb-btn pb-primary pb-preview-save" type="button">保存</button>
           <button class="pb-btn pb-preview-close" type="button">关闭</button>
