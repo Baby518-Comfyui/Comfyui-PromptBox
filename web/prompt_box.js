@@ -155,6 +155,8 @@ function setupNode(node) {
   let listScrollUnlockFrame = 0;
   let listScrollRestoring = false;
   let listScrollNeedsRestore = false;
+  // 首次打开工作流时是否已经把选中项滚动到可视区域
+  let initialScrollDone = false;
 
   function isListRendered() {
     return els.list.isConnected && els.list.clientHeight > 0;
@@ -394,7 +396,11 @@ function setupNode(node) {
   const listResizeObserver = new ResizeObserver(() => {
     const visible = els.list.clientHeight > 0;
     if (!visible) listScrollNeedsRestore = true;
-    if (visible && !listVisible) scheduleListScrollRestore();
+    if (visible && !listVisible) {
+      // 首次可见时优先定位到选中项；已定位过则只恢复之前的滚动位置
+      scrollToSelectedOnce();
+      scheduleListScrollRestore();
+    }
     listVisible = visible;
     scheduleTagRelayout();
   });
@@ -415,6 +421,14 @@ function setupNode(node) {
     }
   }
 
+  // 选中的提示词写到隐藏控件里随工作流保存。通知前端变更跟踪器，
+  // 让工作流被标记为已修改：这样未保存的流程也会被持久化，ComfyUI 重启后能恢复选中项
+  function markWorkflowChanged() {
+    try {
+      app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.();
+    } catch {}
+  }
+
   function applySelection(id, content, negativeContent) {
     state.selectedId = id;
     if (textWidget) textWidget.value = content || "";
@@ -422,6 +436,7 @@ function setupNode(node) {
     if (idWidget) idWidget.value = id;
     ctx.updateSelectionUI();
     app.graph?.setDirtyCanvas(true, true);
+    markWorkflowChanged();
   }
 
   // 并发触发的 loadAll 只认最后一次：旧请求的响应到达时直接丢弃，避免覆盖新数据
@@ -454,6 +469,10 @@ function setupNode(node) {
     state.categories = categoryResult.categories || [];
     state.groups = groupResult.groups || [];
     state.tags = tagResult.tags || [];
+    // 恢复工作流时，隐藏控件的值可能在面板初始化之后才回填，
+    // 这里补读一次，保证列表里能高亮上次选中的提示词
+    const savedId = Number(idWidget?.value || 0) || 0;
+    if (savedId && !Number(state.selectedId)) state.selectedId = savedId;
     ctx.applyDefaultCollapse();
     setStatus("");
 
@@ -461,12 +480,39 @@ function setupNode(node) {
     ctx.renderTagFilter();
     ctx.renderList();
     ctx.expandSelectedSection();
+    scrollToSelectedOnce();
   }
 
   function findSelectedCard() {
     const id = Number(state.selectedId) || 0;
     if (!id) return null;
     return els.list.querySelector(`.pb-card[data-id="${id}"]`);
+  }
+
+  // 把卡片滚动到列表可视区域中间
+  function scrollListToCard(card) {
+    const listRect = els.list.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    // rect 是屏幕像素，随画布缩放失真；scrollTop 是布局像素。
+    // 用 offsetHeight（不受 transform 影响）反推缩放比做校正，否则缩放级别下要点多次才能收敛到位
+    const scale =
+      (els.list.offsetHeight && listRect.height / els.list.offsetHeight) || 1;
+    const delta = (cardRect.top - listRect.top) / scale;
+    els.list.scrollTop +=
+      delta - (els.list.clientHeight - card.offsetHeight) / 2;
+  }
+
+  // 重新打开 ComfyUI 载入工作流时，把上次选中的提示词滚动到可见区域，
+  // 只做一次：后续搜索/筛选/增删引起的重新渲染不再自动滚动，避免打断用户
+  function scrollToSelectedOnce() {
+    if (initialScrollDone) return;
+    if (!isListRendered()) return;
+    const card = findSelectedCard();
+    if (!card) return;
+    initialScrollDone = true;
+    scrollListToCard(card);
+    state.listScrollTop = els.list.scrollTop;
+    listScrollNeedsRestore = false;
   }
 
   async function locateSelected() {
@@ -503,15 +549,7 @@ function setupNode(node) {
 
     setStatus("");
 
-    const listRect = els.list.getBoundingClientRect();
-    const cardRect = card.getBoundingClientRect();
-    // rect 是屏幕像素，随画布缩放失真；scrollTop 是布局像素。
-    // 用 offsetHeight（不受 transform 影响）反推缩放比做校正，否则缩放级别下要点多次才能收敛到位
-    const scale =
-      (els.list.offsetHeight && listRect.height / els.list.offsetHeight) || 1;
-    const delta = (cardRect.top - listRect.top) / scale;
-    els.list.scrollTop +=
-      delta - (els.list.clientHeight - card.offsetHeight) / 2;
+    scrollListToCard(card);
 
     card.classList.add("pb-locate");
     window.setTimeout(() => card.classList.remove("pb-locate"), 1200);
