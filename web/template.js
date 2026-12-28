@@ -81,11 +81,11 @@ export const PANEL_HTML = `
         <input class="pb-input-subtitle" type="text" placeholder="当前子项的标题（可空）…" />
       </label>
       <label class="pb-field">
-        <span>正向提示词<span class="pb-required">*</span></span>
+        <span>正向提示词<span class="pb-required">*</span><span class="pb-char-count pb-char-positive">0 字符</span></span>
         <textarea class="pb-input-content pb-input-positive" rows="4" placeholder="填写正向提示词…"></textarea>
       </label>
       <label class="pb-field">
-        <span>负向提示词</span>
+        <span>负向提示词<span class="pb-char-count pb-char-negative">0 字符</span></span>
         <textarea class="pb-input-content pb-input-negative" rows="2" placeholder="填写负向提示词…"></textarea>
       </label>
       <div class="pb-field">
@@ -243,14 +243,14 @@ export const PANEL_HTML = `
         </div>
         <div class="pb-field">
           <div class="pb-preview-field-head">
-            <span>正向提示词<span class="pb-required">*</span></span>
+            <span>正向提示词<span class="pb-required">*</span><span class="pb-char-count pb-preview-char-positive">0 字符</span></span>
             <button class="pb-btn pb-preview-copy-positive" type="button">复制</button>
           </div>
           <textarea class="pb-preview-content pb-preview-positive" placeholder="正向提示词内容"></textarea>
         </div>
         <div class="pb-field">
           <div class="pb-preview-field-head">
-            <span>负向提示词</span>
+            <span>负向提示词<span class="pb-char-count pb-preview-char-negative">0 字符</span></span>
             <button class="pb-btn pb-preview-copy-negative" type="button">复制</button>
           </div>
           <textarea class="pb-preview-content pb-preview-negative" rows="2" placeholder="负向提示词内容"></textarea>
@@ -365,5 +365,9 @@ export function queryElements(root) {
     previewSave: root.querySelector(".pb-preview-save"),
     previewMessage: root.querySelector(".pb-preview-message"),
     previewClose: root.querySelector(".pb-preview-close"),
+    charPositive: root.querySelector(".pb-char-positive"),
+    charNegative: root.querySelector(".pb-char-negative"),
+    previewCharPositive: root.querySelector(".pb-preview-char-positive"),
+    previewCharNegative: root.querySelector(".pb-preview-char-negative"),
   };
 }

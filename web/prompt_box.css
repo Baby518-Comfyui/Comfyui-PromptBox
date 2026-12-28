@@ -1310,6 +1310,15 @@
   font-style: normal;
 }
 
+/* 正/负向提示词字符数统计，跟在字段标题后面 */
+.pb-char-count {
+  margin-left: 8px;
+  font-size: calc(12px * var(--pb-font-scale));
+  font-weight: 400;
+  color: var(--pb-muted);
+  white-space: nowrap;
+}
+
 .pb-field input,
 .pb-field textarea {
   width: 100%;

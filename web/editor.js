@@ -138,6 +138,21 @@ export function createEditor(ctx) {
   // 编辑中是否增删过子项：结构变了序号与已保存数据不再对应，切换选项卡时不立即同步卡片激活项
   let variantStructureDirty = false;
 
+  // 字符数统计：编辑页与预览页各有一套，随输入实时更新
+  function updateCharCount(el, value) {
+    if (el) el.textContent = `${String(value || "").length} 字符`;
+  }
+
+  function updateEditorCharCounts() {
+    updateCharCount(els.charPositive, els.inputPositive.value);
+    updateCharCount(els.charNegative, els.inputNegative.value);
+  }
+
+  function updatePreviewCharCounts() {
+    updateCharCount(els.previewCharPositive, els.previewPositive.value);
+    updateCharCount(els.previewCharNegative, els.previewNegative.value);
+  }
+
   // 把输入区当前内容写回正在编辑的子项（切 tab / 保存前调用）
   function flushVariantEdit() {
     const variant = state.editingVariants[state.editingVariantIndex];
@@ -157,6 +172,7 @@ export function createEditor(ctx) {
     els.inputThumbUrl.value = state.thumbUrl;
     els.inputThumbFile.value = "";
     renderThumbPreview();
+    updateEditorCharCounts();
   }
 
   // 子项标签文字：有子标题显示子标题，否则退化为序号
@@ -423,6 +439,7 @@ export function createEditor(ctx) {
     }
     els.inputPositive.value = content;
     els.inputNegative.value = negative;
+    updateEditorCharCounts();
     ctx.setStatus("");
     return true;
   }
@@ -629,6 +646,7 @@ export function createEditor(ctx) {
     const variant = state.previewVariants[state.previewVariantIndex];
     els.previewPositive.value = variant?.content || "";
     els.previewNegative.value = variant?.negative || "";
+    updatePreviewCharCounts();
   }
 
   function switchPreviewVariant(index) {
@@ -1011,6 +1029,13 @@ export function createEditor(ctx) {
       copyPreviewText(els.previewNegative, "负向提示词")
     );
     els.previewSave.addEventListener("click", () => savePreview());
+
+    [els.inputPositive, els.inputNegative].forEach((el) => {
+      el.addEventListener("input", updateEditorCharCounts);
+    });
+    [els.previewPositive, els.previewNegative].forEach((el) => {
+      el.addEventListener("input", updatePreviewCharCounts);
+    });
 
     els.statsClean.addEventListener("click", async () => {
       const ok = await confirmDialog(
