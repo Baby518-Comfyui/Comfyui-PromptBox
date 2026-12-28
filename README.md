@@ -14,6 +14,16 @@ ComfyUI 提示词管理节点：在节点内嵌面板中保存、分类、分组
 - 可调整字体大小、缩略图比例，并提供统计与数据清理
 - 跟随 ComfyUI 亮色 / 暗色主题
 
+## 示例
+
+单条输出：
+
+![提示词输出示例](example_workflows/single_output.jpg)
+
+列表输出（通过For循环遍历执行）：
+
+![提示词List输出示例](example_workflows/list_output.jpg)
+
 ## 节点输出
 
 节点固定保留两个提示词输出插槽：
