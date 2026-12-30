@@ -1105,6 +1105,17 @@
   color: var(--pb-accent-text);
 }
 
+/* 标签分布：四列布局，可视高度固定为 5 行 */
+.pb-stats-tags-list {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: calc(13px * var(--pb-font-scale) + 12px);
+  max-height: calc((13px * var(--pb-font-scale) + 12px) * 5 + 4px * 4);
+}
+
+.pb-stats-tags-list .pb-stat-row {
+  overflow: hidden;
+}
+
 .pb-stats-empty {
   padding: 2px 0;
   color: var(--pb-muted);
