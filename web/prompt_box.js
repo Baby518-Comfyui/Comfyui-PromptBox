@@ -157,6 +157,13 @@ function setupNode(node) {
   let listScrollNeedsRestore = false;
   // 首次打开工作流时是否已经把选中项滚动到可视区域
   let initialScrollDone = false;
+  // 初始定位的逐帧校正句柄与起点标记：刷新后布局分帧稳定，
+  // 到位前发现偏移会预约下一帧复核重写
+  let initialScrollFrame = 0;
+  let initialScrollStarted = false;
+  // 用户最近一次在列表上的主动输入时刻（滚轮/按压/按住拖动），
+  // 用于区分"用户滚动"与"浏览器重挂载把 scrollTop 清零"
+  let lastUserListInputAt = 0;
 
   function isListRendered() {
     return els.list.isConnected && els.list.clientHeight > 0;
@@ -164,7 +171,30 @@ function setupNode(node) {
 
   function rememberListScroll() {
     if (listScrollRestoring || listScrollNeedsRestore || !isListRendered()) return;
+    // 浏览器重挂载/移动节点 DOM（如同帧摘挂、Vue 同尺寸重建容器）会把
+    // scrollTop 直接清零，ResizeObserver 观测不到尺寸变化，
+    // 若把这个 0 记下来，之后所有恢复都只会恢复到顶部。
+    // 用户滚动必然伴随滚轮/拖拽输入，无输入而单帧从深处跳到 0 只会是
+    // 浏览器重置：不记录，按记忆值恢复
+    if (
+      els.list.scrollTop < 1 &&
+      state.listScrollTop > 100 &&
+      performance.now() - lastUserListInputAt > 250
+    ) {
+      scheduleListScrollRestore();
+      return;
+    }
     state.listScrollTop = els.list.scrollTop;
+  }
+
+  function markListUserInput() {
+    lastUserListInputAt = performance.now();
+  }
+
+  // 拖动滚动条时指针悬停区域会产生 buttons>0 的 pointermove，
+  // 用它覆盖"拖拽滚动条到顶"这类不产生 wheel/pointerdown 的操作
+  function markListDragInput(event) {
+    if (event.buttons) lastUserListInputAt = performance.now();
   }
 
   // 立即恢复滚动位置。ResizeObserver / MutationObserver 回调都发生在浏览器绘制前，
@@ -212,6 +242,12 @@ function setupNode(node) {
   }
 
   els.list.addEventListener("scroll", rememberListScroll, { passive: true });
+  els.list.addEventListener("wheel", markListUserInput, { passive: true });
+  els.list.addEventListener("pointerdown", markListUserInput);
+  els.list.addEventListener("pointermove", markListDragInput, { passive: true });
+  // 初始定位完成前的主动滚动/点击视为用户接管，放弃后续校正，不抢滚动条
+  els.list.addEventListener("wheel", abandonInitialScroll, { passive: true });
+  els.list.addEventListener("pointerdown", abandonInitialScroll);
 
   // 拖动节点改变宽度（或字号/缩略图比例变化）时，按新宽度动态重排卡片标签；
   // rAF 节流，拖拽过程中每帧最多重排一次
@@ -502,17 +538,95 @@ function setupNode(node) {
       delta - (els.list.clientHeight - card.offsetHeight) / 2;
   }
 
-  // 重新打开 ComfyUI 载入工作流时，把上次选中的提示词滚动到可见区域，
-  // 只做一次：后续搜索/筛选/增删引起的重新渲染不再自动滚动，避免打断用户
-  function scrollToSelectedOnce() {
-    if (initialScrollDone) return;
-    if (!isListRendered()) return;
-    const card = findSelectedCard();
-    if (!card) return;
+  function cancelInitialScrollRetry() {
+    if (initialScrollFrame) {
+      cancelAnimationFrame(initialScrollFrame);
+      initialScrollFrame = 0;
+    }
+  }
+
+  // 定位完成后用户再碰列表是正常浏览；只有定位尚未完成时的主动操作
+  // 才视为用户接管：放弃后续校正，避免校正循环抢滚动条
+  function abandonInitialScroll() {
+    if (!initialScrollStarted || initialScrollDone) return;
     initialScrollDone = true;
+    cancelInitialScrollRetry();
+  }
+
+  // 卡片是否已稳定在列表可视区域内：列表首尾两端的卡片滚不到正中，
+  // 可见高度过半即认为到位，避免边界钳制导致校正永远停不下来
+  function isCardSettledInView(card) {
+    const listRect = els.list.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    const overlap =
+      Math.min(cardRect.bottom, listRect.bottom) -
+      Math.max(cardRect.top, listRect.top);
+    return overlap >= Math.min(cardRect.height, listRect.height) / 2;
+  }
+
+  // 列表是否处于可滚动状态。Vue 挂载中间态下面板高度未被约束，
+  // clientHeight 会等于内容高度：此时无法滚动，且卡片恒在"列表 rect 内"，
+  // 写入 scrollTop 与到位校验都会被假象骗过
+  function isListScrollable() {
+    return els.list.scrollHeight > els.list.clientHeight + 1;
+  }
+
+  // 列表是否完整落在浏览器窗口内。内容不足一屏且整体可见时，
+  // 所有卡片必然可见，无需滚动即可视为到位
+  function isListFullyInWindow() {
+    const rect = els.list.getBoundingClientRect();
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    return rect.top >= 0 && rect.bottom <= vh + 1;
+  }
+
+  // 重新打开 ComfyUI 载入工作流时，把上次选中的提示词滚动到可见区域。
+  // 到位之后不再因搜索/筛选/增删重新自动滚动，避免打断用户。
+  // 刷新后节点高度、Vue 挂载是分帧稳定的，期间写入的 scrollTop 可能被钳制，
+  // 同帧重挂载还会把 scrollTop 清零，所以到位前逐帧复核，发现偏移就重写
+  function scrollToSelectedOnce(attempt = 0) {
+    if (initialScrollDone) return;
+    // 已在校正链上时，列表暂时不可渲染/卡片暂时找不到（重挂载中间态）
+    // 不算失败，等下一帧再看；约 90 帧（1.5s）仍不到位则放弃，
+    // 放弃时必须标记完成，否则后续搜索/筛选触发的 loadAll 会重新自动滚动
+    const retry = () => {
+      if (attempt >= 90) {
+        initialScrollDone = true;
+        return;
+      }
+      if (initialScrollFrame) return;
+      initialScrollFrame = window.requestAnimationFrame(() => {
+        initialScrollFrame = 0;
+        scrollToSelectedOnce(attempt + 1);
+      });
+    };
+    if (!isListRendered()) {
+      if (attempt) retry();
+      return;
+    }
+    const card = findSelectedCard();
+    if (!card) {
+      if (attempt) retry();
+      return;
+    }
+    initialScrollStarted = true;
+    // 高度未被约束的挂载中间态（Vue 挂载期间面板被内容撑高）下，
+    // scrollTop 恒为 0 且卡片恒在列表 rect 内，写入和校验都会被假象骗过；
+    // 列表未完整落在屏幕内时等约束生效后再定位。
+    // 节点在屏幕外且内容不足一屏时会重试到上限放弃：本就无需滚动，无影响
+    if (!isListScrollable() && !isListFullyInWindow()) {
+      retry();
+      return;
+    }
     scrollListToCard(card);
     state.listScrollTop = els.list.scrollTop;
     listScrollNeedsRestore = false;
+    const settled = isCardSettledInView(card);
+    if (settled) {
+      initialScrollDone = true;
+      cancelInitialScrollRetry();
+      return;
+    }
+    retry();
   }
 
   async function locateSelected() {
@@ -1095,6 +1209,33 @@ function setupNode(node) {
     syncVueOffset();
     syncSettingsFromStorage();
     syncListOutputs();
+    // 控件值可能晚于面板初始化、onConfigure、首次 loadAll 才回填：
+    // 初始定位还没执行过时，轮询补读一次选中项并重新定位
+    if (!initialScrollStarted && !initialScrollDone) {
+      const backfilledId = Number(idWidget?.value || 0) || 0;
+      if (backfilledId && backfilledId !== Number(state.selectedId)) {
+        state.selectedId = backfilledId;
+        if (state.prompts.length) {
+          state.collapsedInitialized = false;
+          ctx.applyDefaultCollapse();
+          ctx.renderList();
+          ctx.updateSelectionUI();
+          scrollToSelectedOnce();
+        }
+      }
+    }
+    // 浏览器重挂载若未派发 scroll 事件，scroll 守卫观察不到，但列表实际
+    // 停在顶部而记忆值仍是深处位置。轮询兜底校对：差异成立且近期无用户
+    // 输入时按记忆值恢复（恢复内部会对 maxScroll 钳制，内容真变短时无副作用）
+    if (
+      isListRendered() &&
+      els.list.scrollTop < 1 &&
+      state.listScrollTop > 100 &&
+      els.list.scrollHeight > els.list.clientHeight + 1 &&
+      performance.now() - lastUserListInputAt > 250
+    ) {
+      scheduleListScrollRestore();
+    }
   };
   registerLayoutSync(syncLayout);
 
@@ -1117,7 +1258,13 @@ function setupNode(node) {
       cancelAnimationFrame(listScrollUnlockFrame);
       listScrollUnlockFrame = 0;
     }
+    cancelInitialScrollRetry();
     els.list.removeEventListener("scroll", rememberListScroll);
+    els.list.removeEventListener("wheel", markListUserInput);
+    els.list.removeEventListener("pointerdown", markListUserInput);
+    els.list.removeEventListener("pointermove", markListDragInput);
+    els.list.removeEventListener("wheel", abandonInitialScroll);
+    els.list.removeEventListener("pointerdown", abandonInitialScroll);
     styleObserver.disconnect();
     unregisterLayoutSync(syncLayout);
     listResizeObserver.disconnect();
@@ -1166,6 +1313,11 @@ function setupNode(node) {
       state.collapsedInitialized = false;
       ctx.applyDefaultCollapse();
       ctx.renderList();
+      // 控件值晚于数据加载回填时，此前的初始定位不可能成功（selectedId 还是 0），
+      // 列表重排后按新回填的选中项重新打开初始定位
+      initialScrollDone = false;
+      cancelInitialScrollRetry();
+      scrollToSelectedOnce();
     }
     ctx.updateSelectionUI();
     syncDisabledState();

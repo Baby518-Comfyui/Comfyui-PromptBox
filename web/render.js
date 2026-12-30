@@ -757,6 +757,9 @@ export function createRenderer(ctx) {
         body.appendChild(buildCard(prompt));
       }
     };
+    // 缓存复用时 renderList 需要按 state.collapsed 校正展开/折叠状态，
+    // 展开要填充卡片，fillBody 挂在元素上供复用路径调用
+    wrap._pbFillBody = fillBody;
 
     if (!body.hidden) {
       fillBody();
@@ -877,6 +880,18 @@ export function createRenderer(ctx) {
       const entry = sectionCache.get(section.key);
       if (entry && entry.signature === signature) {
         entry.el._pbSection = section;
+        // 复用路径不会重建分组，折叠状态只在 buildSection/点击时写入 DOM，
+        // state.collapsed 变化后（如 onConfigure 晚回填重新折叠）两者会脱节，
+        // 这里按 state 校正，展开前先填充卡片
+        const body = entry.el.querySelector(".pb-group-body");
+        const shouldCollapse = state.collapsed.has(section.key);
+        if (body && body.hidden !== shouldCollapse) {
+          if (!shouldCollapse) entry.el._pbFillBody?.();
+          body.hidden = shouldCollapse;
+          entry.el
+            .querySelector(".pb-group-arrow")
+            ?.classList.toggle("pb-collapsed", shouldCollapse);
+        }
         updateSectionEntry(entry.el, section);
         els.list.appendChild(entry.el);
         continue;
