@@ -134,7 +134,7 @@ Schema 固定 3 个输出：
 | DELETE | `/prompt_box/groups/{id}` | 删除分组，组内提示词转为未分组 |
 | POST | `/prompt_box/groups/{id}/merge` | 合并分组到目标分组 |
 | GET | `/prompt_box/tags` | 标签及使用计数 |
-| POST | `/prompt_box/upload` | 上传缩略图（≤10MB，PNG/JPG/JPEG/WEBP/GIF，短边 512 压缩） |
+| POST | `/prompt_box/upload` | 上传缩略图（≤10MB，PNG/JPG/JPEG/WEBP/GIF，短边 512 压缩，统一转存为 JPEG） |
 | GET | `/prompt_box/thumbnail/{filename}` | 读取缩略图 |
 | POST | `/prompt_box/thumbnails/cleanup` | 清理未引用缩略图及空分组 |
 | GET | `/prompt_box/stats` | 统计数据 |

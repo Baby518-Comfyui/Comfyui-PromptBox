@@ -73,8 +73,8 @@ def read_text(path: str) -> str:
     return raw.decode("utf-8", errors="replace").strip()
 
 
-def compress_image(raw: bytes, ext: str) -> bytes:
-    """与面板上传统一：按短边 512 压缩（仅缩小），按原格式输出。"""
+def compress_image(raw: bytes) -> bytes:
+    """与面板上传统一：按短边 512 压缩（仅缩小），统一转成 JPEG 输出。"""
     from PIL import Image, ImageOps
 
     with Image.open(io.BytesIO(raw)) as img:
@@ -89,15 +89,19 @@ def compress_image(raw: bytes, ext: str) -> bytes:
             size = (max(1, round(width * ratio)), max(1, round(height * ratio)))
             img = img.resize(size, Image.LANCZOS)
 
-        output = io.BytesIO()
-        if ext in {".jpg", ".jpeg"}:
-            img.convert("RGB").save(output, format="JPEG", quality=88, optimize=True)
-        elif ext == ".webp":
-            img.save(output, format="WEBP", quality=85)
-        elif ext == ".gif":
-            img.convert("RGB").save(output, format="GIF", optimize=True)
+        has_alpha = img.mode in ("RGBA", "LA") or (
+            img.mode == "P" and "transparency" in img.info
+        )
+        if has_alpha:
+            # 透明区域铺白底，避免转 JPEG 后变黑
+            rgba = img.convert("RGBA")
+            output_img = Image.new("RGB", rgba.size, (255, 255, 255))
+            output_img.paste(rgba, mask=rgba.split()[-1])
         else:
-            img.save(output, format="PNG", optimize=True)
+            output_img = img.convert("RGB")
+
+        output = io.BytesIO()
+        output_img.save(output, format="JPEG", quality=88, optimize=True)
         return output.getvalue()
 
 
@@ -125,14 +129,14 @@ def backup_database() -> str:
 
 def import_thumbnail(src_path: str) -> str:
     """压缩并写入缩略图目录，返回 /prompt_box/thumbnail/ 形式的 URL。"""
-    ext = os.path.splitext(src_path)[1].lower()
+    # 统一转成 JPEG 保存，文件名跟着用 .jpg
     # 文件名用源路径哈希：ASCII 安全（服务端对文件名有安全校验），且同源重复导入得到同名文件
     digest = hashlib.md5(os.path.abspath(src_path).encode("utf-8")).hexdigest()[:12]
-    name = f"imp_{digest}{ext}"
+    name = f"imp_{digest}.jpg"
     dest = os.path.join(THUMB_DIR, name)
     if not os.path.isfile(dest):
         with open(src_path, "rb") as handle:
-            data = compress_image(handle.read(), ext)
+            data = compress_image(handle.read())
         with open(dest, "wb") as handle:
             handle.write(data)
     return storage.THUMBNAIL_PREFIX + name

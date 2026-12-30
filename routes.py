@@ -24,8 +24,21 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 routes = PromptServer.instance.routes
 
 
-def _compress_image(raw: bytes, ext: str) -> bytes:
-    """按短边 512 压缩图片（仅缩小，不放大），并按原格式输出。"""
+def _flatten_to_rgb(img: Image.Image) -> Image.Image:
+    """带透明通道的图先铺白底再转 RGB，避免转 JPEG 后透明区域变黑。"""
+    has_alpha = img.mode in ("RGBA", "LA") or (
+        img.mode == "P" and "transparency" in img.info
+    )
+    if not has_alpha:
+        return img.convert("RGB")
+    rgba = img.convert("RGBA")
+    background = Image.new("RGB", rgba.size, (255, 255, 255))
+    background.paste(rgba, mask=rgba.split()[-1])
+    return background
+
+
+def _compress_image(raw: bytes) -> bytes:
+    """按短边 512 压缩图片（仅缩小，不放大），统一输出 JPEG。"""
     with Image.open(io.BytesIO(raw)) as img:
         img = ImageOps.exif_transpose(img)
         if getattr(img, "n_frames", 1) > 1:
@@ -39,17 +52,7 @@ def _compress_image(raw: bytes, ext: str) -> bytes:
             img = img.resize(size, Image.LANCZOS)
 
         output = io.BytesIO()
-        if ext in {".jpg", ".jpeg"}:
-            img.convert("RGB").save(
-                output, format="JPEG", quality=88, optimize=True
-            )
-        elif ext == ".webp":
-            img.save(output, format="WEBP", quality=85)
-        elif ext == ".gif":
-            img.convert("RGB").save(output, format="GIF", optimize=True)
-        else:
-            img.save(output, format="PNG", optimize=True)
-
+        _flatten_to_rgb(img).save(output, format="JPEG", quality=88, optimize=True)
         return output.getvalue()
 
 
@@ -451,11 +454,12 @@ async def upload_thumbnail(request: web.Request) -> web.Response:
     embedded = await asyncio.to_thread(extract_prompt, raw)
 
     try:
-        raw = await asyncio.to_thread(_compress_image, raw, ext)
+        raw = await asyncio.to_thread(_compress_image, raw)
     except Exception:
         return _error("图片解析失败，请更换图片后重试")
 
-    name = f"{uuid.uuid4().hex}{ext}"
+    # 所有格式统一转成 JPEG 保存
+    name = f"{uuid.uuid4().hex}.jpg"
     target = os.path.join(storage.get_thumbnail_dir(), name)
     await asyncio.to_thread(_write_bytes, target, raw)
 
