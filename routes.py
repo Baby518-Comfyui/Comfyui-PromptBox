@@ -141,15 +141,22 @@ async def list_prompts(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         group_id = None
 
-    items = storage.list_prompts(
-        category=category, keyword=keyword, tags=tags, sort=sort, group_id=group_id
+    # 存储层是同步 SQLite + 文件检查，数据量大时单次要数百毫秒，
+    # 放到线程里执行，避免阻塞事件循环拖住并发的其他请求
+    items = await asyncio.to_thread(
+        storage.list_prompts,
+        category=category,
+        keyword=keyword,
+        tags=tags,
+        sort=sort,
+        group_id=group_id,
     )
     return web.json_response({"prompts": items})
 
 
 @routes.get("/prompt_box/tags")
 async def list_tags(request: web.Request) -> web.Response:
-    return web.json_response({"tags": storage.list_tags()})
+    return web.json_response({"tags": await asyncio.to_thread(storage.list_tags)})
 
 
 @routes.get("/prompt_box/prompts/{prompt_id}")
@@ -299,13 +306,16 @@ async def delete_prompt(request: web.Request) -> web.Response:
 
 @routes.get("/prompt_box/categories")
 async def list_categories(request: web.Request) -> web.Response:
-    return web.json_response({"categories": storage.list_categories()})
+    return web.json_response(
+        {"categories": await asyncio.to_thread(storage.list_categories)}
+    )
 
 
 @routes.get("/prompt_box/groups")
 async def list_groups(request: web.Request) -> web.Response:
     category = request.query.get("category") or None
-    return web.json_response({"groups": storage.list_groups(category=category)})
+    groups = await asyncio.to_thread(storage.list_groups, category=category)
+    return web.json_response({"groups": groups})
 
 
 @routes.post("/prompt_box/groups")
