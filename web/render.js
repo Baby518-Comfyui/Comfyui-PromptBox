@@ -16,6 +16,10 @@ export function createRenderer(ctx) {
 
   const sectionCache = new Map();
 
+  // 在途的分帧填充任务数：选中卡片可能还没建到，
+  // 初始定位逻辑据此决定继续等待还是放弃
+  let pendingFills = 0;
+
   // Canvas 文本测量 + pb-root 变量缓存（不依赖 measureEl，不会被 body 上缺失的 CSS 变量坑）
   const _canvas = document.createElement("canvas");
   const _mctx = _canvas.getContext("2d");
@@ -598,6 +602,10 @@ export function createRenderer(ctx) {
     const card = document.createElement("div");
     card.className = "pb-card";
     card.dataset.id = String(prompt.id);
+    // 分帧构建的卡片在 updateSelectionUI 之后才建出来，构建时直接带上选中态
+    if (Number(prompt.id) === (Number(state.selectedId) || 0)) {
+      card.classList.add("pb-selected");
+    }
 
     const thumb = document.createElement("div");
     thumb.className = "pb-thumb";
@@ -750,12 +758,49 @@ export function createRenderer(ctx) {
     body.className = "pb-group-body";
     body.hidden = state.collapsed.has(section.key);
 
+    // 分帧构建卡片：大分组一次建上千张会阻塞几百毫秒，按批切到每帧执行，
+    // 首批同步构建（小分组行为不变、首屏立即可见），其余随帧推进
+    const FILL_BATCH = 60;
     const fillBody = () => {
       if (body.dataset.filled === "1") return;
-      body.dataset.filled = "1";
-      for (const prompt of wrap._pbSection.prompts) {
-        body.appendChild(buildCard(prompt));
-      }
+      // 令牌作废旧的分帧任务：分组重建、折叠后再展开等场景不会重复构建
+      const token = (wrap._pbFillToken = (wrap._pbFillToken || 0) + 1);
+      // 可能接着上次中断的半截内容，清空重来
+      body.textContent = "";
+      pendingFills += 1;
+      let index = 0;
+      let syncFirst = true;
+      const step = () => {
+        // 首批同步执行时分组还没挂进文档（buildSection 阶段，紧接着由
+        // renderList 挂载），连接性检查只对后续帧生效：
+        // 分组被移除/重建后及时停止，避免在已脱离文档的节点上白构建
+        if (
+          wrap._pbFillToken !== token ||
+          (!syncFirst && !body.isConnected)
+        ) {
+          pendingFills -= 1;
+          return;
+        }
+        syncFirst = false;
+        // 每帧取最新数据，填充期间的编辑在下一帧的卡片上生效
+        const prompts = wrap._pbSection.prompts;
+        const fragment = document.createDocumentFragment();
+        const end = Math.min(index + FILL_BATCH, prompts.length);
+        for (; index < end; index++) {
+          fragment.appendChild(buildCard(prompts[index]));
+        }
+        body.appendChild(fragment);
+        if (index < prompts.length) {
+          window.requestAnimationFrame(step);
+          return;
+        }
+        body.dataset.filled = "1";
+        pendingFills -= 1;
+        // 末批卡片补上分组选中态，并按真实宽度统一校正标签行
+        updateSelectionUI();
+        relayoutTags();
+      };
+      step();
     };
     // 缓存复用时 renderList 需要按 state.collapsed 校正展开/折叠状态，
     // 展开要填充卡片，fillBody 挂在元素上供复用路径调用
@@ -923,5 +968,6 @@ export function createRenderer(ctx) {
     renderList,
     relayoutTags,
     activateVariant,
+    hasPendingFills: () => pendingFills > 0,
   };
 }

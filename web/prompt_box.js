@@ -605,7 +605,9 @@ function setupNode(node) {
     }
     const card = findSelectedCard();
     if (!card) {
-      if (attempt) retry();
+      // 分帧构建期间卡片可能还没建到：只要还有填充任务在途就逐帧等待，
+      // 没有任务才按原逻辑处理（数据未加载或选中项不在当前筛选结果里）
+      if (attempt || ctx.hasPendingFills?.()) retry();
       return;
     }
     initialScrollStarted = true;
