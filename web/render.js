@@ -897,6 +897,8 @@ export function createRenderer(ctx) {
 
   return {
     hoverPreview,
+    attachThumbHover,
+    hideHoverPreview,
     applyDefaultCollapse,
     expandSelectedSection,
     updateSelectionUI,
