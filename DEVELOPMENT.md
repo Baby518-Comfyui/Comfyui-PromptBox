@@ -134,7 +134,7 @@ Schema 固定 3 个输出：
 | DELETE | `/prompt_box/groups/{id}` | 删除分组，组内提示词转为未分组 |
 | POST | `/prompt_box/groups/{id}/merge` | 合并分组到目标分组 |
 | GET | `/prompt_box/tags` | 标签及使用计数 |
-| POST | `/prompt_box/upload` | 上传缩略图（≤10MB，PNG/JPG/JPEG/WEBP/GIF，短边 512 压缩） |
+| POST | `/prompt_box/upload` | 上传缩略图（≤10MB，PNG/JPG/JPEG/WEBP/GIF，短边 512 压缩，统一转存为 JPEG） |
 | GET | `/prompt_box/thumbnail/{filename}` | 读取缩略图 |
 | POST | `/prompt_box/thumbnails/cleanup` | 清理未引用缩略图及空分组 |
 | GET | `/prompt_box/stats` | 统计数据 |
@@ -160,3 +160,4 @@ Schema 固定 3 个输出：
 - JS 语法检查：`node --input-type=module --check < web/xxx.js`；Python 语法检查：`python -m py_compile nodes.py routes.py storage.py`。
 - 版本号同步修改 `pyproject.toml` 与 `__init__.py` 的 `__version__`；「关于」页通过 `/prompt_box/version` 自动读取。
 - 批量导入脚本默认保留序号前缀，`--strip-prefix` 去掉；数据库路径与缩略图目录在脚本中显式指向 `user/PromptBox`，避免与 ComfyUI 运行环境的数据目录分裂。
+- 标签解析：卡片文件夹内的 `标签.txt` 作为该卡片的标签，按中文或英文逗号切分（去空、去重、保留顺序）；文件夹没有该文件则该卡片不带标签。

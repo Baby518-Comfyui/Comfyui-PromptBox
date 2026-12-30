@@ -131,6 +131,8 @@ export function createEditor(ctx) {
       container.textContent = "失效";
     });
     container.appendChild(img);
+    // 与列表卡片一致：鼠标悬停显示缩略图大图
+    ctx.attachThumbHover?.(img, url);
   }
 
   // ---- 子项：一张卡片内的多组「子标题+正向+负向+缩略图」，共享标题/分类/分组/标签 ----
@@ -287,6 +289,7 @@ export function createEditor(ctx) {
     state.thumbUrl = "";
     els.inputThumbUrl.value = "";
     els.inputThumbFile.value = "";
+    ctx.hideHoverPreview?.();
     renderThumbPreview();
   }
 
@@ -338,6 +341,7 @@ export function createEditor(ctx) {
 
   function closeEditor() {
     els.editor.hidden = true;
+    ctx.hideHoverPreview?.();
     state.editingId = null;
     state.thumbUrl = "";
     state.editingTags = [];
@@ -478,6 +482,7 @@ export function createEditor(ctx) {
     state.groupThumbUrl = "";
     els.groupThumbUrl.value = "";
     els.groupThumbFile.value = "";
+    ctx.hideHoverPreview?.();
     renderGroupThumbPreview();
   }
 
@@ -498,6 +503,7 @@ export function createEditor(ctx) {
 
   function closeGroupEditor() {
     els.groupEditor.hidden = true;
+    ctx.hideHoverPreview?.();
     state.editingGroupId = null;
     state.mergeTargetId = null;
     state.groupThumbUrl = "";

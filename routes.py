@@ -24,8 +24,21 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 routes = PromptServer.instance.routes
 
 
-def _compress_image(raw: bytes, ext: str) -> bytes:
-    """按短边 512 压缩图片（仅缩小，不放大），并按原格式输出。"""
+def _flatten_to_rgb(img: Image.Image) -> Image.Image:
+    """带透明通道的图先铺白底再转 RGB，避免转 JPEG 后透明区域变黑。"""
+    has_alpha = img.mode in ("RGBA", "LA") or (
+        img.mode == "P" and "transparency" in img.info
+    )
+    if not has_alpha:
+        return img.convert("RGB")
+    rgba = img.convert("RGBA")
+    background = Image.new("RGB", rgba.size, (255, 255, 255))
+    background.paste(rgba, mask=rgba.split()[-1])
+    return background
+
+
+def _compress_image(raw: bytes) -> bytes:
+    """按短边 512 压缩图片（仅缩小，不放大），统一输出 JPEG。"""
     with Image.open(io.BytesIO(raw)) as img:
         img = ImageOps.exif_transpose(img)
         if getattr(img, "n_frames", 1) > 1:
@@ -39,17 +52,7 @@ def _compress_image(raw: bytes, ext: str) -> bytes:
             img = img.resize(size, Image.LANCZOS)
 
         output = io.BytesIO()
-        if ext in {".jpg", ".jpeg"}:
-            img.convert("RGB").save(
-                output, format="JPEG", quality=88, optimize=True
-            )
-        elif ext == ".webp":
-            img.save(output, format="WEBP", quality=85)
-        elif ext == ".gif":
-            img.convert("RGB").save(output, format="GIF", optimize=True)
-        else:
-            img.save(output, format="PNG", optimize=True)
-
+        _flatten_to_rgb(img).save(output, format="JPEG", quality=88, optimize=True)
         return output.getvalue()
 
 
@@ -138,15 +141,22 @@ async def list_prompts(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         group_id = None
 
-    items = storage.list_prompts(
-        category=category, keyword=keyword, tags=tags, sort=sort, group_id=group_id
+    # 存储层是同步 SQLite + 文件检查，数据量大时单次要数百毫秒，
+    # 放到线程里执行，避免阻塞事件循环拖住并发的其他请求
+    items = await asyncio.to_thread(
+        storage.list_prompts,
+        category=category,
+        keyword=keyword,
+        tags=tags,
+        sort=sort,
+        group_id=group_id,
     )
     return web.json_response({"prompts": items})
 
 
 @routes.get("/prompt_box/tags")
 async def list_tags(request: web.Request) -> web.Response:
-    return web.json_response({"tags": storage.list_tags()})
+    return web.json_response({"tags": await asyncio.to_thread(storage.list_tags)})
 
 
 @routes.get("/prompt_box/prompts/{prompt_id}")
@@ -296,13 +306,16 @@ async def delete_prompt(request: web.Request) -> web.Response:
 
 @routes.get("/prompt_box/categories")
 async def list_categories(request: web.Request) -> web.Response:
-    return web.json_response({"categories": storage.list_categories()})
+    return web.json_response(
+        {"categories": await asyncio.to_thread(storage.list_categories)}
+    )
 
 
 @routes.get("/prompt_box/groups")
 async def list_groups(request: web.Request) -> web.Response:
     category = request.query.get("category") or None
-    return web.json_response({"groups": storage.list_groups(category=category)})
+    groups = await asyncio.to_thread(storage.list_groups, category=category)
+    return web.json_response({"groups": groups})
 
 
 @routes.post("/prompt_box/groups")
@@ -451,11 +464,12 @@ async def upload_thumbnail(request: web.Request) -> web.Response:
     embedded = await asyncio.to_thread(extract_prompt, raw)
 
     try:
-        raw = await asyncio.to_thread(_compress_image, raw, ext)
+        raw = await asyncio.to_thread(_compress_image, raw)
     except Exception:
         return _error("图片解析失败，请更换图片后重试")
 
-    name = f"{uuid.uuid4().hex}{ext}"
+    # 所有格式统一转成 JPEG 保存
+    name = f"{uuid.uuid4().hex}.jpg"
     target = os.path.join(storage.get_thumbnail_dir(), name)
     await asyncio.to_thread(_write_bytes, target, raw)
 

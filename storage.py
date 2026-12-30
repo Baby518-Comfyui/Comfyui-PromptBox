@@ -45,10 +45,16 @@ SORT_ORDERS = {
 _LOCK = threading.Lock()
 _initialized = False
 _cached_db_path = None
+_cached_data_dir = None
+_cached_thumbnail_dir = None
 
 
 def get_data_dir() -> str:
     """返回节点的数据目录（优先使用 ComfyUI 用户目录）。"""
+    global _cached_data_dir
+    # 目录在进程内固定，且每次调用都 makedirs 会产生两次系统调用，缓存之
+    if _cached_data_dir is not None:
+        return _cached_data_dir
     try:
         import folder_paths
 
@@ -58,12 +64,17 @@ def get_data_dir() -> str:
 
     path = os.path.join(base, "PromptBox")
     os.makedirs(path, exist_ok=True)
+    _cached_data_dir = path
     return path
 
 
 def get_thumbnail_dir() -> str:
+    global _cached_thumbnail_dir
+    if _cached_thumbnail_dir is not None:
+        return _cached_thumbnail_dir
     path = os.path.join(get_data_dir(), "thumbnails")
     os.makedirs(path, exist_ok=True)
+    _cached_thumbnail_dir = path
     return path
 
 
@@ -342,28 +353,48 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
     return {key: row[key] for key in row.keys()}
 
 
-def _sanitize_thumbnail(url: str) -> str:
-    """本地缩略图文件不存在时返回空字符串；外部 URL 原样保留。"""
+def _thumbnail_file_set() -> set[str]:
+    """一次 scandir 取出缩略图目录全部文件名。
+    列表查询要校验成百上千条引用，逐文件 isfile 会产生等量的系统调用，
+    一次目录快照 + 集合查找快得多。"""
+    try:
+        with os.scandir(get_thumbnail_dir()) as entries:
+            return {entry.name for entry in entries if entry.is_file()}
+    except OSError:
+        return set()
+
+
+def _sanitize_thumbnail(url: str, files: set[str] | None = None) -> str:
+    """本地缩略图文件不存在时返回空字符串；外部 URL 原样保留。
+    files 为缩略图目录的文件名快照，批量校验时传入可避免逐文件 stat。"""
     url = (url or "").strip()
     if not url:
         return ""
+
+    def _exists(name: str) -> bool:
+        if files is not None:
+            return name in files
+        return os.path.isfile(os.path.join(get_thumbnail_dir(), name))
+
     if not url.startswith(THUMBNAIL_PREFIX):
         # 兼容只写文件名（如示例 JSON 里的 1-001.jpg）：补全访问前缀
         if "/" in url or ":" in url:
             return url
-        path = os.path.join(get_thumbnail_dir(), url)
-        return f"{THUMBNAIL_PREFIX}{url}" if os.path.isfile(path) else ""
+        return f"{THUMBNAIL_PREFIX}{url}" if _exists(url) else ""
 
     name = url[len(THUMBNAIL_PREFIX):]
     if not name or os.path.basename(name) != name:
         return ""
 
-    path = os.path.join(get_thumbnail_dir(), name)
-    return url if os.path.isfile(path) else ""
+    return url if _exists(name) else ""
 
 
 def _clear_missing_thumbnails(
-    conn: sqlite3.Connection, table: str, items: list[dict], id_key: str = "id"
+    conn: sqlite3.Connection,
+    table: str,
+    items: list[dict],
+    id_key: str = "id",
+    files: set[str] | None = None,
 ) -> None:
     """把缩略图文件已丢失的记录字段清空。id_key 指定条目里保存目标表主键的字段。"""
     local_items = [
@@ -375,17 +406,13 @@ def _clear_missing_thumbnails(
     if not local_items:
         return
 
-    # 按引用的文件名逐个检查，避免每次列表查询都 listdir 整个缩略图目录
-    thumb_dir = get_thumbnail_dir()
+    if files is None:
+        files = _thumbnail_file_set()
     stale_ids = []
     for item in local_items:
         url = str(item.get("thumbnail") or "")
         name = url[len(THUMBNAIL_PREFIX):]
-        if (
-            name
-            and os.path.basename(name) == name
-            and os.path.isfile(os.path.join(thumb_dir, name))
-        ):
+        if name and os.path.basename(name) == name and name in files:
             continue
         item["thumbnail"] = ""
         stale_ids.append(item[id_key])
@@ -614,11 +641,15 @@ def list_prompts(
         rows = conn.execute(sql, params).fetchall()
         items = [_row_to_dict(row) for row in rows]
         _attach_tags(conn, items)
+        # 一次目录快照供两处校验共用，避免逐文件 isfile 的上千次系统调用
+        files = _thumbnail_file_set()
         for item in items:
-            item["thumbnail"] = _sanitize_thumbnail(item.get("thumbnail") or "")
+            item["thumbnail"] = _sanitize_thumbnail(
+                item.get("thumbnail") or "", files
+            )
         # 缩略图挂在子项上，清失效引用要落到子项表（主键是子项 id）
         _clear_missing_thumbnails(
-            conn, "prompt_variants", items, id_key="active_variant_id"
+            conn, "prompt_variants", items, id_key="active_variant_id", files=files
         )
         return items
     finally:

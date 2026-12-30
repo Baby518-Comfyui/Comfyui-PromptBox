@@ -5,12 +5,15 @@ r"""批量导入提示词到 PromptBox 数据库。
 
     源目录/
         <卡片标题>/             每个子文件夹 = 一张卡片，标题 = 文件夹名
+            标签.txt            该卡片的标签（可选）：逗号分隔
             <子项名>.md         每个 md = 一个子项，内容 = 正向提示词
             <子项名>.jpg        与 md 同名的图片 = 该子项的缩略图（可选）
 
 规则：
 - 文件夹/文件名开头的数字排序前缀（如 001_、01_）默认保留，--strip-prefix 去掉
 - 只有一个 md 的文件夹：单个子项，子标题留空；多个 md 时子标题 = 文件名
+- 标签来自卡片文件夹内的 标签.txt，按中文「，」或英文「,」切分，自动去空、去重；
+  没有该文件则该卡片不带标签
 - 图片按短边 512 压缩后存入 PromptBox 缩略图目录（与面板上传同一规则）
 - 同分类下标题已存在的卡片默认跳过，--force 强制导入（允许重名）
 - --dry-run 只打印导入计划，不写入任何数据
@@ -48,6 +51,9 @@ BACKUP_DIR = os.path.join(USER_DATA_DIR, "backups")
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 TARGET_SHORT_SIDE = 512
 PREFIX_RE = re.compile(r"^\d+_")
+# 源目录下的标签文件：内容用中文或英文逗号分隔，作为本次导入所有卡片的标签
+TAGS_FILENAME = "标签.txt"
+TAG_SPLIT_RE = re.compile(r"[，,]")
 
 import storage  # noqa: E402
 
@@ -73,8 +79,8 @@ def read_text(path: str) -> str:
     return raw.decode("utf-8", errors="replace").strip()
 
 
-def compress_image(raw: bytes, ext: str) -> bytes:
-    """与面板上传统一：按短边 512 压缩（仅缩小），按原格式输出。"""
+def compress_image(raw: bytes) -> bytes:
+    """与面板上传统一：按短边 512 压缩（仅缩小），统一转成 JPEG 输出。"""
     from PIL import Image, ImageOps
 
     with Image.open(io.BytesIO(raw)) as img:
@@ -89,15 +95,19 @@ def compress_image(raw: bytes, ext: str) -> bytes:
             size = (max(1, round(width * ratio)), max(1, round(height * ratio)))
             img = img.resize(size, Image.LANCZOS)
 
-        output = io.BytesIO()
-        if ext in {".jpg", ".jpeg"}:
-            img.convert("RGB").save(output, format="JPEG", quality=88, optimize=True)
-        elif ext == ".webp":
-            img.save(output, format="WEBP", quality=85)
-        elif ext == ".gif":
-            img.convert("RGB").save(output, format="GIF", optimize=True)
+        has_alpha = img.mode in ("RGBA", "LA") or (
+            img.mode == "P" and "transparency" in img.info
+        )
+        if has_alpha:
+            # 透明区域铺白底，避免转 JPEG 后变黑
+            rgba = img.convert("RGBA")
+            output_img = Image.new("RGB", rgba.size, (255, 255, 255))
+            output_img.paste(rgba, mask=rgba.split()[-1])
         else:
-            img.save(output, format="PNG", optimize=True)
+            output_img = img.convert("RGB")
+
+        output = io.BytesIO()
+        output_img.save(output, format="JPEG", quality=88, optimize=True)
         return output.getvalue()
 
 
@@ -125,21 +135,41 @@ def backup_database() -> str:
 
 def import_thumbnail(src_path: str) -> str:
     """压缩并写入缩略图目录，返回 /prompt_box/thumbnail/ 形式的 URL。"""
-    ext = os.path.splitext(src_path)[1].lower()
+    # 统一转成 JPEG 保存，文件名跟着用 .jpg
     # 文件名用源路径哈希：ASCII 安全（服务端对文件名有安全校验），且同源重复导入得到同名文件
     digest = hashlib.md5(os.path.abspath(src_path).encode("utf-8")).hexdigest()[:12]
-    name = f"imp_{digest}{ext}"
+    name = f"imp_{digest}.jpg"
     dest = os.path.join(THUMB_DIR, name)
     if not os.path.isfile(dest):
         with open(src_path, "rb") as handle:
-            data = compress_image(handle.read(), ext)
+            data = compress_image(handle.read())
         with open(dest, "wb") as handle:
             handle.write(data)
     return storage.THUMBNAIL_PREFIX + name
 
 
+def read_tags(folder: str) -> list[str]:
+    """读取目录下的「标签.txt」，按中文/英文逗号切分，去空去重后返回标签列表。"""
+    path = os.path.join(folder, TAGS_FILENAME)
+    if not os.path.isfile(path):
+        return []
+
+    tags = []
+    seen = set()
+    for raw in TAG_SPLIT_RE.split(read_text(path)):
+        name = raw.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        tags.append(name)
+    return tags
+
+
 def collect_cards(source: str, keep_prefix: bool):
-    """扫描源目录，返回 [(title, [(content, thumb_path, subtitle), ...]), ...] 与警告。"""
+    """扫描源目录，返回 [(title, [(content, thumb_path, subtitle), ...], tags), ...] 与警告。
+
+    标签取自每张卡片文件夹内的「标签.txt」，没有该文件则不带标签。
+    """
     cards = []
     warnings = []
 
@@ -179,7 +209,7 @@ def collect_cards(source: str, keep_prefix: bool):
             variants.append((content, thumb_path, subtitle))
 
         if variants:
-            cards.append((strip_prefix(entry, keep_prefix), variants))
+            cards.append((strip_prefix(entry, keep_prefix), variants, read_tags(folder)))
 
     return cards, warnings
 
@@ -231,15 +261,16 @@ def main() -> int:
     print(f"目标分类：{args.category}    目标分组：{group_info}    卡片数：{len(cards)}\n")
 
     todo = [
-        (title, variants)
-        for title, variants in cards
+        (title, variants, tags)
+        for title, variants, tags in cards
         if args.force or title not in existing
     ]
     skipped = len(cards) - len(todo)
 
     if args.dry_run:
-        for title, variants in todo:
-            print(f"[计划] {title} —— {len(variants)} 个子项")
+        for title, variants, tags in todo:
+            tag_text = "、".join(tags) if tags else "(无)"
+            print(f"[计划] {title} —— {len(variants)} 个子项    标签：{tag_text}")
             for content, thumb_path, subtitle in variants:
                 label = subtitle or "(无子标题)"
                 mark = "有图" if thumb_path else "无图"
@@ -258,7 +289,7 @@ def main() -> int:
 
     imported = 0
     thumb_count = 0
-    for title, variants in todo:
+    for title, variants, tags in todo:
         variant_rows = []
         for content, thumb_path, subtitle in variants:
             thumb_url = ""
@@ -274,11 +305,12 @@ def main() -> int:
             title,
             args.category,
             group_name=args.group,
-            tags=[],
+            tags=tags,
             variants=variant_rows,
         )
         imported += 1
-        print(f"[导入] {title} —— {len(variant_rows)} 个子项")
+        tag_text = "、".join(tags) if tags else "(无)"
+        print(f"[导入] {title} —— {len(variant_rows)} 个子项    标签：{tag_text}")
 
     print(f"\n完成：导入 {imported} 张卡片，跳过 {skipped} 张，处理缩略图 {thumb_count} 张。")
     if imported:
