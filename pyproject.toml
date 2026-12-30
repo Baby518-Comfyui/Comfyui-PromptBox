@@ -1,7 +1,7 @@
 [project]
 name = "promptbox"
 version = "1.5.6"
-description = "ComfyUI 提示词管理节点：保存、分类、分组并输出正向与负向提示词"
+description = "ComfyUI 提示词管理节点：分类、分组管理提示词，支持缩略图，支持标签，支持正向与负向提示词，支持单条输出和List输出"
 license = { file = "LICENSE" }
 requires-python = ">=3.9"
 dependencies = []
