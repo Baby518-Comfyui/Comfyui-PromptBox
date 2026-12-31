@@ -22,13 +22,49 @@ export const LORA_POSITION_KEY = "promptbox_lora_position";
 
 const CSS_HREF = new URL("./prompt_box.css", import.meta.url).href;
 
+// 样式表就绪回调：<link> 是运行时插入的，强刷时 CSS 还在下载就已经开始渲染，
+// 依赖 CSS 的实测（卡片高度）会量到无样式的极小值，需要等就绪后补一次重排
+const styleReadyListeners = new Set();
+
+function notifyStylesReady() {
+  if (!styleReadyListeners.size) return;
+  const callbacks = [...styleReadyListeners];
+  styleReadyListeners.clear();
+  for (const callback of callbacks) {
+    try {
+      callback();
+    } catch {}
+  }
+}
+
 export function ensureStyles() {
-  if (document.querySelector('link[data-pb-style="1"]')) return;
-  const link = document.createElement("link");
-  link.rel = "stylesheet";
-  link.href = CSS_HREF;
-  link.dataset.pbStyle = "1";
-  document.head.appendChild(link);
+  let link = document.querySelector('link[data-pb-style="1"]');
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = CSS_HREF;
+    link.dataset.pbStyle = "1";
+    document.head.appendChild(link);
+  }
+  if (link.sheet) {
+    notifyStylesReady();
+    return;
+  }
+  const notify = () => notifyStylesReady();
+  link.addEventListener("load", notify, { once: true });
+  link.addEventListener("error", notify, { once: true });
+}
+
+// 样式表已生效时立即回调，否则等 load；返回取消订阅函数
+export function onStylesReady(callback) {
+  const link = document.querySelector('link[data-pb-style="1"]');
+  // link.sheet 非空说明规则已应用（同源样式表可直接读取）
+  if (!link || link.sheet) {
+    callback();
+    return () => {};
+  }
+  styleReadyListeners.add(callback);
+  return () => styleReadyListeners.delete(callback);
 }
 
 export function resolveThumb(raw) {

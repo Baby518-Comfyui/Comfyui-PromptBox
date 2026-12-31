@@ -23,6 +23,7 @@ import {
   AUTO_THUMB_KEY,
   ensureStyles,
   hideWidget,
+  onStylesReady,
 } from "./utils.js";
 
 const NODE_TYPE = "PromptBox";
@@ -253,6 +254,9 @@ function setupNode(node) {
   els.list.addEventListener("scroll", rememberListScroll, { passive: true });
   els.list.addEventListener("wheel", markListUserInput, { passive: true });
   els.list.addEventListener("pointerdown", markListUserInput);
+  // 键盘滚动（列表获得焦点后按方向键/PageDown）不产生 wheel/pointerdown，
+  // 一路滚到顶会被误判成"浏览器把位置清零"而弹回，这里一并记为用户输入
+  els.list.addEventListener("keydown", markListUserInput);
   els.list.addEventListener("pointermove", markListDragInput, { passive: true });
   // 初始定位完成前的主动滚动/点击视为用户接管，放弃后续校正，不抢滚动条
   els.list.addEventListener("wheel", abandonInitialScroll, { passive: true });
@@ -292,6 +296,10 @@ function setupNode(node) {
     });
   }
 
+  // 强刷后 CSS 还在下载时卡片就已经渲染，此时实测的卡片高度偏小会把卡片压扁；
+  // 样式就绪后补一次重排，重新实测卡片高度并修正占位块
+  const offStylesReady = onStylesReady(() => scheduleTagRelayout());
+
   function applyFontSize(value) {
     const size = ["default", "md", "lg", "xl"].includes(value) ? value : "default";
     state.fontSize = size;
@@ -301,7 +309,8 @@ function setupNode(node) {
     window.localStorage.setItem(FONT_SIZE_KEY, size);
     // 字号变了 chip 宽度跟着变，需要重排标签
     scheduleTagRelayout();
-    // 滚动条宽度与滑块最小高度都按字号比例算，需要按新比例重算
+    // 滚动条宽度与滑块最小高度都按字号比例算，比例变了要先让缓存失效再重算
+    scrollbar?.invalidate?.();
     scrollbar?.sync();
   }
 
@@ -753,6 +762,11 @@ function setupNode(node) {
   let listRunPromptId = null;
   let listRunBaseNode = null;
   let listRunEventIndex = 0;
+  // list 模式下每个子项各发一次 executed，每次都拉同一个提示词详情会变成
+  // 「子项数 × 详情请求」。按 运行 prompt_id + 目标提示词 缓存详情，
+  // 回填后同步更新缓存里的缩略图，后续事件不会重复上传
+  let listRunDetail = null;
+  let listRunDetailKey = "";
 
   function enqueueBackfill(task) {
     backfillQueue = backfillQueue.then(task).catch(() => {});
@@ -779,9 +793,17 @@ function setupNode(node) {
     prompt,
     images,
     expanded,
-    eventIndex
+    eventIndex,
+    runKey
   ) {
-    const detail = (await getPrompt(targetId)).prompt;
+    let detail;
+    if (listRunDetail && listRunDetailKey === runKey) {
+      detail = listRunDetail;
+    } else {
+      detail = (await getPrompt(targetId)).prompt;
+      listRunDetail = detail;
+      listRunDetailKey = runKey;
+    }
     const variants = Array.isArray(detail?.variants) ? detail.variants : [];
     if (!variants.length) return;
 
@@ -798,6 +820,8 @@ function setupNode(node) {
       const url = await uploadGeneratedImage(images[0]);
       if (!url) return;
       const updated = await setPromptThumbnail(targetId, url, index);
+      // 缓存里的子项同步写上，同一轮后续事件据此判断"已有缩略图"而跳过
+      variants[index].thumbnail = url;
       if (index === Number(prompt.active_index || 0)) {
         prompt.thumbnail = updated?.prompt?.thumbnail || url;
         activeChanged = true;
@@ -813,6 +837,7 @@ function setupNode(node) {
         const url = await uploadGeneratedImage(info);
         if (!url) continue;
         const updated = await setPromptThumbnail(targetId, url, index);
+        variants[index].thumbnail = url;
         if (index === Number(prompt.active_index || 0)) {
           prompt.thumbnail = updated?.prompt?.thumbnail || url;
           activeChanged = true;
@@ -869,7 +894,8 @@ function setupNode(node) {
       prompt,
       validImages,
       info.expanded,
-      eventIndex
+      eventIndex,
+      `${promptId}|${targetId}`
     );
   }
 
@@ -1253,9 +1279,15 @@ function setupNode(node) {
   }
 
   function handleWheelCapture(event) {
-    if (isPointerInsideNode(event)) {
-      event.stopPropagation();
+    if (!isPointerInsideNode(event)) return;
+    // 捕获阶段就 stopPropagation，节点内其它 wheel 监听一律收不到。
+    // 滚轮落在自绘滚动条那条 12px 窄轨道上时目标不是列表，浏览器不会滚列表，
+    // 所以必须在这里直接转发，否则"鼠标移到右边滚不动"
+    if (event.deltaY && els.scrollbar.contains(event.target)) {
+      markListUserInput();
+      els.list.scrollTop += event.deltaY;
     }
+    event.stopPropagation();
   }
 
   window.addEventListener("wheel", handleWheelCapture, {
@@ -1270,7 +1302,10 @@ function setupNode(node) {
   syncVueOffset();
   // 控件挂载后标题栏高度才可测量，启动阶段逐帧校正，把首帧尺寸偏差压缩到 1~2 帧
   let vueSyncFrames = 0;
+  // 节点移除后不能继续跑：此时面板已脱离文档，测量全是 0，纯属白耗帧
+  let vueSyncStopped = false;
   function vueSyncBurst() {
+    if (vueSyncStopped) return;
     syncVueOffset();
     vueSyncFrames += 1;
     if (vueSyncFrames < 90) window.requestAnimationFrame(vueSyncBurst);
@@ -1333,9 +1368,12 @@ function setupNode(node) {
       listScrollUnlockFrame = 0;
     }
     cancelInitialScrollRetry();
+    vueSyncStopped = true;
+    offStylesReady();
     els.list.removeEventListener("scroll", rememberListScroll);
     els.list.removeEventListener("wheel", markListUserInput);
     els.list.removeEventListener("pointerdown", markListUserInput);
+    els.list.removeEventListener("keydown", markListUserInput);
     els.list.removeEventListener("pointermove", markListDragInput);
     els.list.removeEventListener("wheel", abandonInitialScroll);
     els.list.removeEventListener("pointerdown", abandonInitialScroll);
@@ -1364,12 +1402,17 @@ function setupNode(node) {
     node.setSize([MIN_WIDTH, 560]);
   }
 
+  const originalOnResize = node.onResize;
   node.onResize = function (size) {
+    // 先跑原实现（可能是别处已有的尺寸/比例逻辑），再按面板最小尺寸钳制，
+    // 直接覆盖会静默吞掉它
+    const result = originalOnResize?.apply(this, arguments);
     if (size[0] < MIN_WIDTH) size[0] = MIN_WIDTH;
     // 高度下限与面板布局约束同步钳制：拖到最小高度时节点直接停住，
     // 不会出现先到位、随后又被撑高的跳变
     const minH = vueMinNodeHeight();
     if (minH && size[1] < minH) size[1] = minH;
+    return result;
   };
 
   const originalOnAdded = node.onAdded;

@@ -20,11 +20,20 @@ export function createScrollbar({ root, list, scrollbar, thumb, onUserInput }) {
   let lastHeight = -1;
   let lastTop = -1;
 
-  // 滚动条宽度与滑块最小高度都跟随设置里的字号比例，读失败按 1 处理
+  // 滚动条宽度与滑块最小高度都跟随设置里的字号比例，读失败按 1 处理。
+  // 这个比例只在设置变化时改动，缓存下来避免滚动时每帧 getComputedStyle
+  let scaleCache = 0;
   function fontScale() {
+    if (scaleCache) return scaleCache;
     const raw = getComputedStyle(root).getPropertyValue("--pb-font-scale");
     const value = parseFloat(raw);
-    return Number.isFinite(value) && value > 0 ? value : 1;
+    scaleCache = Number.isFinite(value) && value > 0 ? value : 1;
+    return scaleCache;
+  }
+
+  // 字号设置变更后必须让缓存失效，否则滑块宽度/最小高度会一直用旧比例
+  function invalidate() {
+    scaleCache = 0;
   }
 
   function setHidden(hidden) {
@@ -134,16 +143,9 @@ export function createScrollbar({ root, list, scrollbar, thumb, onUserInput }) {
     }
   }
 
-  // 轨道现在接收指针事件（光标用默认箭头），滚轮落到这条 12px 窄带上
-  // 不会自然冒泡到列表滚动容器，这里手动转发，避免"鼠标在边上滚不动"
-  function onWheel(event) {
-    if (!event.deltaY) return;
-    onUserInput?.();
-    list.scrollTop += event.deltaY;
-  }
-
+  // 轨道上的滚轮不在这里处理：节点的 window 捕获阶段监听会先
+  // stopPropagation，这里的 wheel 监听永远不会被调用，转发逻辑统一放在 prompt_box.js
   list.addEventListener("scroll", scheduleSync, { passive: true });
-  scrollbar.addEventListener("wheel", onWheel, { passive: true });
   scrollbar.addEventListener("pointerdown", onPointerDown);
   scrollbar.addEventListener("pointermove", onPointerMove);
   scrollbar.addEventListener("pointerup", endDrag);
@@ -158,7 +160,6 @@ export function createScrollbar({ root, list, scrollbar, thumb, onUserInput }) {
 
   function destroy() {
     list.removeEventListener("scroll", scheduleSync);
-    scrollbar.removeEventListener("wheel", onWheel);
     scrollbar.removeEventListener("pointerdown", onPointerDown);
     scrollbar.removeEventListener("pointermove", onPointerMove);
     scrollbar.removeEventListener("pointerup", endDrag);
@@ -176,5 +177,5 @@ export function createScrollbar({ root, list, scrollbar, thumb, onUserInput }) {
     dragging = false;
   }
 
-  return { sync, destroy };
+  return { sync, invalidate, destroy };
 }

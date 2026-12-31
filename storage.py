@@ -498,8 +498,18 @@ def _sync_prompt_tags(
 ) -> None:
     """用给定标签替换提示词的标签关联，并清理无引用的标签。"""
     favorite = _has_favorite_tag(conn, prompt_id)
+    # 先取变更前的标签名，稍后只校验本次被摘掉的标签
+    previous = {
+        row["name"]
+        for row in conn.execute(
+            "SELECT t.name FROM prompt_tag_map m "
+            "JOIN prompt_tags t ON t.id = m.tag_id WHERE m.prompt_id = ?",
+            (prompt_id,),
+        ).fetchall()
+    }
+    names = _normalize_tags(tags)
     conn.execute("DELETE FROM prompt_tag_map WHERE prompt_id = ?", (prompt_id,))
-    for position, name in enumerate(_normalize_tags(tags)):
+    for position, name in enumerate(names):
         conn.execute("INSERT OR IGNORE INTO prompt_tags (name) VALUES (?)", (name,))
         row = conn.execute(
             "SELECT id FROM prompt_tags WHERE name = ?", (name,)
@@ -512,10 +522,16 @@ def _sync_prompt_tags(
             )
     if favorite:
         _add_favorite_tag(conn, prompt_id)
-    conn.execute(
-        "DELETE FROM prompt_tags WHERE id NOT IN "
-        "(SELECT tag_id FROM prompt_tag_map)"
-    )
+    # 只校验本次被摘掉的标签：全表 NOT IN 校验每次保存都要扫一遍全部标签，
+    # 批量导入上千条就等于扫上千遍；没被摘掉的标签一定仍被其它映射引用
+    removed = previous - set(names)
+    if removed:
+        placeholders = ",".join("?" for _ in removed)
+        conn.execute(
+            "DELETE FROM prompt_tags WHERE name IN "
+            f"({placeholders}) AND id NOT IN (SELECT tag_id FROM prompt_tag_map)",
+            list(removed),
+        )
 
 
 def _attach_tags(conn: sqlite3.Connection, items: list[dict]) -> None:
@@ -643,14 +659,17 @@ def list_prompts(
         _attach_tags(conn, items)
         # 一次目录快照供两处校验共用，避免逐文件 isfile 的上千次系统调用
         files = _thumbnail_file_set()
-        for item in items:
-            item["thumbnail"] = _sanitize_thumbnail(
-                item.get("thumbnail") or "", files
-            )
+        # 先清失效引用再 sanitize：_clear_missing_thumbnails 按 THUMBNAIL_PREFIX
+        # 前缀筛选本地上传的缩略图，若先 sanitize 会把失效路径清成空串，
+        # 筛选永远不命中，数据库里的死引用就再也清不掉了
         # 缩略图挂在子项上，清失效引用要落到子项表（主键是子项 id）
         _clear_missing_thumbnails(
             conn, "prompt_variants", items, id_key="active_variant_id", files=files
         )
+        for item in items:
+            item["thumbnail"] = _sanitize_thumbnail(
+                item.get("thumbnail") or "", files
+            )
         return items
     finally:
         conn.close()
@@ -666,9 +685,10 @@ def _compose_item(conn: sqlite3.Connection, item: dict) -> dict:
             (item["id"],),
         ).fetchall()
     ]
+    # 同 list_prompts：必须先按原始路径清失效引用，再 sanitize
+    _clear_missing_thumbnails(conn, "prompt_variants", variants)
     for variant in variants:
         variant["thumbnail"] = _sanitize_thumbnail(variant.get("thumbnail") or "")
-    _clear_missing_thumbnails(conn, "prompt_variants", variants)
 
     # 激活序号越界（子项被删到更少）时回落到最后一个，并顺手持久化
     count = len(variants)

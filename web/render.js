@@ -108,6 +108,10 @@ export function createRenderer(ctx) {
       els.list.closest(".pb-root") || document.querySelector(".pb-root");
     if (!root) return false;
     const cs = getComputedStyle(root);
+    // 样式表尚未生效（刚强刷、CSS 还在下载）时卡片没有 padding/grid，
+    // 量出来只有几十像素，一旦写进 --pb-card-h 就会把卡片永久压扁：
+    // 读不到 CSS 里的默认值就说明规则还没应用，本次直接放弃测量
+    if (!cs.getPropertyValue("--pb-card-h").trim()) return false;
     const key = [
       cs.getPropertyValue("--pb-card-font-scale"),
       cs.getPropertyValue("--pb-thumb-w"),
@@ -115,17 +119,19 @@ export function createRenderer(ctx) {
     ].join("|");
     if (key === _cardKey) return false;
 
-    const samples = [];
-    const negative = state.prompts.find((item) =>
-      String(item.negative_content || "").trim()
-    );
-    const plain = state.prompts.find(
-      (item) => !String(item.negative_content || "").trim()
-    );
-    if (plain) samples.push(plain);
-    if (negative && negative !== plain) samples.push(negative);
-    // 数据为空时也要有个固定高度，用一张空卡片兜底
-    if (!samples.length) samples.push({ id: 0, title: "测量", content: "" });
+    // 样本固定成「有负向 + 有标签」的最坏情况，不依赖当前数据：
+    // 数据未加载时旧的空样本兜底只有标题和正文，量出来缺负向行与标签行
+    //（矮约 38px），一旦连同 _cardKey 一起缓存就不会再重测，卡片被永久压扁。
+    // 正文有 min-height（6 行 / 带负向 5 行），高度与内容长度、宽度无关
+    const samples = [
+      {
+        id: 0,
+        title: "测量标题",
+        content: "测量正文",
+        negative_content: "测量负向提示词",
+        tags: ["测量标签"],
+      },
+    ];
 
     const probe = document.createElement("div");
     probe.className = "pb-measure";
@@ -245,8 +251,13 @@ export function createRenderer(ctx) {
     hoverPreview.style.top = `${Math.max(8, top)}px`;
   }
 
+  // 触发当前悬停大图的卡片：卡片被窗口回收后节点直接摘除，
+  // 浏览器不会补发 mouseleave，只能靠这个引用判断是否该收起大图
+  let hoverCard = null;
+
   function showHoverPreview(event, src) {
     if (!src) return;
+    hoverCard = event?.currentTarget?.closest?.(".pb-card") || null;
     hoverPreview.innerHTML = "";
     const big = document.createElement("img");
     big.src = src;
@@ -257,7 +268,15 @@ export function createRenderer(ctx) {
   }
 
   function hideHoverPreview() {
+    hoverCard = null;
     hoverPreview.hidden = true;
+  }
+
+  // 悬停中的卡片已离开文档就收起大图，否则卡片被回收后大图会一直挂在屏幕上
+  function pruneHoverPreview() {
+    if (!hoverPreview.hidden && hoverCard && !hoverCard.isConnected) {
+      hideHoverPreview();
+    }
   }
 
   function attachThumbHover(img, src) {
@@ -855,8 +874,9 @@ export function createRenderer(ctx) {
       if (collapsed) {
         state.collapsed.delete(section.key);
         body.hidden = false;
-        // 展开时立刻按当前视口算一次窗口，否则要等用户滚动才出现卡片
-        updateWindow(wrap);
+        // 展开会把后面所有分组整体下移，它们的窗口位置全变了，
+        // 只重算本分组会让其它分组停在旧窗口（占位块高度与卡片错位），所以整片重算
+        updateWindows();
         // 折叠期间节点宽度可能已变化，新卡片按真实宽度排一次标签
         relayoutTags();
         return;
@@ -865,6 +885,8 @@ export function createRenderer(ctx) {
       body.hidden = true;
       // 折叠的分组不保留卡片节点，展开时按视口重建
       clearWindow(wrap);
+      // 折叠会把后面所有分组整体上移，同样需要整片重算窗口
+      updateWindows();
     });
 
     wrap.append(head, body);
@@ -886,6 +908,7 @@ export function createRenderer(ctx) {
     wrap._pbWin = null;
     setSpaceHeight(wrap._pbSpaceTop, 0);
     setSpaceHeight(wrap._pbSpaceBottom, 0);
+    pruneHoverPreview();
   }
 
   // 按滚动位置算出分组的窗口范围：视口上下各多留一屏，滚动时只增删边缘卡片
@@ -940,6 +963,9 @@ export function createRenderer(ctx) {
     }
     const stale = [...existing.values()];
     for (const card of stale) card.remove();
+    // 刚摘掉的卡片可能正被鼠标悬停（滚动翻出视口时鼠标还停在原位），
+    // 节点没了就不会有 mouseleave，这里主动收起残留的大图
+    if (stale.length || rebuilt) pruneHoverPreview();
 
     const unchanged =
       !rebuilt &&
@@ -966,19 +992,6 @@ export function createRenderer(ctx) {
     setSpaceHeight(wrap._pbSpaceBottom, (win.len - win.end) * step);
     syncWindowCards(wrap, wrap._pbSection, win.start, win.end);
     wrap._pbWin = win;
-  }
-
-  // 单个分组：按当前滚动位置算窗口并落到 DOM（展开分组时用）
-  function updateWindow(wrap) {
-    const body = wrap._pbBody;
-    if (!body || body.hidden || !body.isConnected) return;
-    const viewH = els.list.clientHeight;
-    // 列表不可见（隐藏的工作流标签）时几何全是 0，跳过，等可见后再算
-    if (!viewH) return;
-    applyWindow(
-      wrap,
-      computeWindow(wrap, els.list.scrollTop, viewH, els.list.offsetTop, cardStep())
-    );
   }
 
   // 列表滚动/数据变化后重算所有展开分组的窗口。分组只有几十个，

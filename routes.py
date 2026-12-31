@@ -166,7 +166,9 @@ async def get_prompt_detail(request: web.Request) -> web.Response:
     except (KeyError, ValueError):
         return _error("无效的提示词 ID")
 
-    item = storage.get_prompt(prompt_id)
+    # 存储层是同步 SQLite + 文件 IO，全部丢到线程里执行，
+    # 否则一次稍慢的查询会卡住事件循环，拖住缩略图等并发请求
+    item = await asyncio.to_thread(storage.get_prompt, prompt_id)
     if item is None:
         return _error("提示词不存在", status=404)
 
@@ -190,7 +192,9 @@ async def set_prompt_active(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         return _error("无效的子项序号")
 
-    status, item = storage.set_prompt_active_index(prompt_id, index)
+    status, item = await asyncio.to_thread(
+        storage.set_prompt_active_index, prompt_id, index
+    )
     if status == "missing":
         return _error("提示词不存在", status=404)
     if status == "invalid":
@@ -210,7 +214,7 @@ async def create_prompt(request: web.Request) -> web.Response:
     if payload is None:
         return _error("正向提示词内容不能为空")
 
-    item = storage.create_prompt(*payload)
+    item = await asyncio.to_thread(storage.create_prompt, *payload)
     return web.json_response({"prompt": item}, status=201)
 
 
@@ -230,7 +234,7 @@ async def update_prompt(request: web.Request) -> web.Response:
     if payload is None:
         return _error("正向提示词内容不能为空")
 
-    item = storage.update_prompt(prompt_id, *payload)
+    item = await asyncio.to_thread(storage.update_prompt, prompt_id, *payload)
     if item is None:
         return _error("提示词不存在", status=404)
 
@@ -255,7 +259,7 @@ async def set_prompt_favorite(request: web.Request) -> web.Response:
     else:
         favorite = str(value or "").lower() in ("1", "true", "yes")
 
-    item = storage.set_prompt_favorite(prompt_id, favorite)
+    item = await asyncio.to_thread(storage.set_prompt_favorite, prompt_id, favorite)
     if item is None:
         return _error("提示词不存在", status=404)
 
@@ -284,7 +288,9 @@ async def set_prompt_thumbnail(request: web.Request) -> web.Response:
             return _error("无效的子项序号")
         if variant_index < 0:
             return _error("无效的子项序号")
-    item = storage.set_prompt_thumbnail(prompt_id, thumbnail, variant_index)
+    item = await asyncio.to_thread(
+        storage.set_prompt_thumbnail, prompt_id, thumbnail, variant_index
+    )
     if item is None:
         return _error("提示词不存在", status=404)
 
@@ -298,7 +304,7 @@ async def delete_prompt(request: web.Request) -> web.Response:
     except (KeyError, ValueError):
         return _error("无效的提示词 ID")
 
-    if not storage.delete_prompt(prompt_id):
+    if not await asyncio.to_thread(storage.delete_prompt, prompt_id):
         return _error("提示词不存在", status=404)
 
     return web.json_response({"deleted": prompt_id})
@@ -331,7 +337,7 @@ async def create_group(request: web.Request) -> web.Response:
 
     category = str(data.get("category") or "").strip() or storage.DEFAULT_CATEGORY
     thumbnail = str(data.get("thumbnail") or "").strip()[:2048]
-    item = storage.create_group(category, name, thumbnail)
+    item = await asyncio.to_thread(storage.create_group, category, name, thumbnail)
     if item is None:
         return _error("该分类下已存在同名分组", status=409)
 
@@ -372,8 +378,12 @@ async def update_group(request: web.Request) -> web.Response:
         if not category:
             return _error("分类不能为空")
 
-    status, item = storage.update_group(
-        group_id, name=name, thumbnail=thumbnail, category=category
+    status, item = await asyncio.to_thread(
+        storage.update_group,
+        group_id,
+        name=name,
+        thumbnail=thumbnail,
+        category=category,
     )
     if status == "missing":
         return _error("分组不存在", status=404)
@@ -400,7 +410,7 @@ async def merge_group(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         return _error("无效的目标分组 ID")
 
-    status, item = storage.merge_group(group_id, target_id)
+    status, item = await asyncio.to_thread(storage.merge_group, group_id, target_id)
     if status == "missing":
         return _error("分组不存在", status=404)
     if status == "same":
@@ -416,7 +426,7 @@ async def delete_group(request: web.Request) -> web.Response:
     except (KeyError, ValueError):
         return _error("无效的分组 ID")
 
-    if not storage.delete_group(group_id):
+    if not await asyncio.to_thread(storage.delete_group, group_id):
         return _error("分组不存在", status=404)
 
     return web.json_response({"deleted": group_id})
@@ -424,7 +434,7 @@ async def delete_group(request: web.Request) -> web.Response:
 
 @routes.post("/prompt_box/thumbnails/cleanup")
 async def cleanup_thumbnails(request: web.Request) -> web.Response:
-    return web.json_response(storage.cleanup_thumbnails())
+    return web.json_response(await asyncio.to_thread(storage.cleanup_thumbnails))
 
 
 @routes.get("/prompt_box/version")
@@ -436,7 +446,7 @@ async def get_version(request):
 
 @routes.get("/prompt_box/stats")
 async def get_stats(request: web.Request) -> web.Response:
-    return web.json_response(storage.get_stats())
+    return web.json_response(await asyncio.to_thread(storage.get_stats))
 
 
 @routes.post("/prompt_box/upload")
@@ -455,8 +465,21 @@ async def upload_thumbnail(request: web.Request) -> web.Response:
     if ext not in ALLOWED_THUMB_EXTS:
         return _error("仅支持 PNG / JPG / JPEG / WEBP / GIF 图片")
 
+    # 先取文件长度拒绝超大图片，再读内容：整包读进内存后才判 10MB，
+    # 一次几百 MB 的上传会直接把内存顶满
+    stream = file_field.file
+    size = None
+    try:
+        stream.seek(0, os.SEEK_END)
+        size = stream.tell()
+        stream.seek(0)
+    except Exception:
+        size = None
+    if size is not None and size > MAX_UPLOAD_BYTES:
+        return _error("图片不能超过 10MB", status=413)
+
     # aiohttp 已把上传落盘，这里 read/write 都是阻塞 IO，挪到线程避免卡住事件循环
-    raw = await asyncio.to_thread(file_field.file.read)
+    raw = await asyncio.to_thread(stream.read)
     if len(raw) > MAX_UPLOAD_BYTES:
         return _error("图片不能超过 10MB", status=413)
 
@@ -488,4 +511,9 @@ async def get_thumbnail(request: web.Request) -> web.Response:
     if not os.path.isfile(path):
         return _error("图片不存在", status=404)
 
-    return web.FileResponse(path)
+    # 文件名是 uuid/md5，内容永不变化：允许浏览器长期强缓存，
+    # 否则每次刷新工作流都要按卡片数量重新校验一遍缩略图
+    return web.FileResponse(
+        path,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
