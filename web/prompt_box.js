@@ -11,6 +11,7 @@ import {
 } from "./api.js";
 import { createEditor } from "./editor.js";
 import { createRenderer } from "./render.js";
+import { createScrollbar } from "./scrollbar.js";
 import { PANEL_HTML, queryElements } from "./template.js";
 import {
   DEFAULT_SORT,
@@ -148,6 +149,10 @@ function setupNode(node) {
 
   const els = queryElements(root);
 
+  // 自绘滚动条实例在 ctx 就绪后创建，但 applyFontSize 在 ctx 之前就会执行一次，
+  // 所以先用可空变量占位，调用处统一用可选调用避免时序问题
+  let scrollbar = null;
+
   // 切换工作流标签时节点 DOM 会隐藏或重挂载，浏览器会把列表 scrollTop 归零。
   // 记住用户实际滚动到的位置，节点重新可见后恢复。
   let listVisible = false;
@@ -212,6 +217,7 @@ function setupNode(node) {
     // 位置变了但卡片窗口还停在旧位置：立刻按新位置重算窗口，
     // 避免切回标签的先绘制帧显示错位的卡片
     ctx.updateWindows?.();
+    scrollbar?.sync();
     if (!listScrollUnlockFrame) {
       listScrollUnlockFrame = window.requestAnimationFrame(() => {
         listScrollUnlockFrame = 0;
@@ -260,9 +266,18 @@ function setupNode(node) {
     windowUpdateFrame = window.requestAnimationFrame(() => {
       windowUpdateFrame = 0;
       ctx.updateWindows?.();
+      // 窗口更新会改占位块高度，scrollHeight 随之变化
+      scrollbar?.sync();
     });
   }
   els.list.addEventListener("scroll", scheduleWindowUpdate, { passive: true });
+
+  // 折叠/展开分组会大幅改变 scrollHeight，但不一定派发 scroll 事件，
+  // 也没有现成回调点：分组头点击会冒泡到这里，等渲染逻辑改完布局后补一次同步
+  function syncScrollbarAfterClick() {
+    scrollbar?.sync();
+  }
+  els.list.addEventListener("click", syncScrollbarAfterClick);
 
   // 拖动节点改变宽度（或字号/缩略图比例变化）时，按新宽度动态重排卡片标签；
   // rAF 节流，拖拽过程中每帧最多重排一次
@@ -272,6 +287,8 @@ function setupNode(node) {
     tagRelayoutFrame = window.requestAnimationFrame(() => {
       tagRelayoutFrame = 0;
       ctx.relayoutTags?.();
+      // 重排会重测卡片高度并改写占位块，scrollHeight 随之变化
+      scrollbar?.sync();
     });
   }
 
@@ -284,6 +301,8 @@ function setupNode(node) {
     window.localStorage.setItem(FONT_SIZE_KEY, size);
     // 字号变了 chip 宽度跟着变，需要重排标签
     scheduleTagRelayout();
+    // 滚动条宽度与滑块最小高度都按字号比例算，需要按新比例重算
+    scrollbar?.sync();
   }
 
   function applyThumbRatio(value) {
@@ -441,6 +460,27 @@ function setupNode(node) {
     applyAutoThumb,
     applyLoraPosition,
   });
+
+  // 原生滚动条滑块高度完全由内容比例决定且无法设下限，数据量大时抓不住，
+  // 改用叠加在列表右侧的自绘滚动条；轨道高度与列表一致，误差可忽略
+  scrollbar = createScrollbar({
+    root,
+    list: els.list,
+    scrollbar: els.scrollbar,
+    thumb: els.scrollbarThumb,
+    // 滚动条拖动/翻页由脚本改写 scrollTop，需要按"用户主动输入"记账，
+    // 否则滚动位置记忆会把"拖到顶部"误判成浏览器重置而回滚
+    onUserInput: markListUserInput,
+  });
+
+  // render.js 内部多处通过 ctx.renderList 重渲染（数据变化、筛选、折叠等），
+  // 在这里统一补一次同步，避免逐个调用点改动
+  const renderListBase = ctx.renderList;
+  ctx.renderList = function (...args) {
+    const result = renderListBase.apply(this, args);
+    scrollbar?.sync();
+    return result;
+  };
 
   // 观察列表宽度：拖动节点改变宽度时动态重排标签，
   // 观察 DOM 元素而非依赖 node.onResize，可同时覆盖经典画布与 Vue Nodes 两种模式
@@ -1300,6 +1340,8 @@ function setupNode(node) {
     els.list.removeEventListener("wheel", abandonInitialScroll);
     els.list.removeEventListener("pointerdown", abandonInitialScroll);
     els.list.removeEventListener("scroll", scheduleWindowUpdate);
+    els.list.removeEventListener("click", syncScrollbarAfterClick);
+    scrollbar?.destroy();
     if (windowUpdateFrame) {
       cancelAnimationFrame(windowUpdateFrame);
       windowUpdateFrame = 0;
