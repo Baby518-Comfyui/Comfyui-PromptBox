@@ -42,6 +42,8 @@
   --pb-font-scale: 1;
   /* 列表卡片专属字号比例：默认跟随全局比例，特大档位单独放大到 1.6 */
   --pb-card-font-scale: var(--pb-font-scale);
+  /* 卡片固定高度（像素）：窗口化靠它算占位块高度，render.js 会实测后重写此变量 */
+  --pb-card-h: 120px;
   --pb-thumb-w: 100px;
   --pb-thumb-h: 100px;
   --comfy-widget-min-height: 380px;
@@ -385,6 +387,8 @@
   grid-template-areas:
     "title title title"
     "thumb info actions";
+  /* 行高由内容决定，多余高度留在底部，避免行被拉伸后标题/内容错位 */
+  align-content: start;
   gap: 8px 12px;
   /* 顶部留白 7px + 1px 边框 = 8px，与标题行下方 8px 行距一致 */
   padding: 7px 6px 6px;
@@ -394,6 +398,14 @@
   cursor: pointer;
   /* 卡片内未显式设字号的元素（如收藏按钮）继承卡片专属比例 */
   font-size: calc(13px * var(--pb-card-font-scale));
+  /* 固定高度：窗口化占位块要按「卡片高 + 间距」精确撑起滚动高度。
+     这里不加 overflow:hidden，否则卡片内的子项下拉菜单会被裁掉，
+     内容溢出交给 .pb-info 裁剪 */
+  height: var(--pb-card-h);
+  flex: 0 0 auto;
+  /* 与 render.js 的 CARD_GAP 保持一致（间距从 flex gap 改成固定 margin，
+     首尾不会少算/多算一格，步长才是常量） */
+  margin-bottom: 6px;
 }
 
 .pb-card:hover {
@@ -467,6 +479,9 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* 卡片高度固定后，内容（极长的负向/标签行）超出部分在这里裁掉，
+     不能压到下一张卡片上 */
+  overflow: hidden;
 }
 
 .pb-card-title-row {
@@ -544,6 +559,9 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  /* 分组高度由「标题 + 占位块」算出来，不能被 flex 压缩，
+     否则窗口化的滚动高度会随视口变化 */
+  flex: 0 0 auto;
 }
 
 .pb-group-head {
@@ -680,8 +698,34 @@
 .pb-group-body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
   padding-left: 4px;
+  /* 高度完全由占位块 + 窗口卡片决定，禁止被压缩 */
+  flex: 0 0 auto;
+  /* 卡片间距改由 .pb-card 的 margin-bottom 提供：窗口化后占位块高度必须按
+     「卡片高 + 间距」的固定步长算，flex gap 在窗口首尾会少算一格，
+     滚动过程中总高度会抖动 */
+}
+
+/* 窗口化的上下占位块：只占高度不渲染内容，具体高度由 render.js 写入 */
+.pb-vspace {
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+/* 卡片高度一次性实测用：绝对定位移出可视区，且不受固定高度约束 */
+.pb-measure {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.pb-measure .pb-card {
+  height: auto;
+  margin-bottom: 0;
 }
 
 .pb-group-body[hidden] {

@@ -209,6 +209,9 @@ function setupNode(node) {
     if (Math.abs(els.list.scrollTop - target) < 1) return true;
     listScrollRestoring = true;
     els.list.scrollTop = target;
+    // 位置变了但卡片窗口还停在旧位置：立刻按新位置重算窗口，
+    // 避免切回标签的先绘制帧显示错位的卡片
+    ctx.updateWindows?.();
     if (!listScrollUnlockFrame) {
       listScrollUnlockFrame = window.requestAnimationFrame(() => {
         listScrollUnlockFrame = 0;
@@ -248,6 +251,18 @@ function setupNode(node) {
   // 初始定位完成前的主动滚动/点击视为用户接管，放弃后续校正，不抢滚动条
   els.list.addEventListener("wheel", abandonInitialScroll, { passive: true });
   els.list.addEventListener("pointerdown", abandonInitialScroll);
+
+  // 窗口化：滚动时按帧重算各分组的可视窗口（只对与视口相交的分组增删卡片）。
+  // 单独注册，滚动位置记忆（rememberListScroll）保持原逻辑不受影响
+  let windowUpdateFrame = 0;
+  function scheduleWindowUpdate() {
+    if (windowUpdateFrame) return;
+    windowUpdateFrame = window.requestAnimationFrame(() => {
+      windowUpdateFrame = 0;
+      ctx.updateWindows?.();
+    });
+  }
+  els.list.addEventListener("scroll", scheduleWindowUpdate, { passive: true });
 
   // 拖动节点改变宽度（或字号/缩略图比例变化）时，按新宽度动态重排卡片标签；
   // rAF 节流，拖拽过程中每帧最多重排一次
@@ -429,6 +444,7 @@ function setupNode(node) {
 
   // 观察列表宽度：拖动节点改变宽度时动态重排标签，
   // 观察 DOM 元素而非依赖 node.onResize，可同时覆盖经典画布与 Vue Nodes 两种模式
+  let lastListClientHeight = 0;
   const listResizeObserver = new ResizeObserver(() => {
     const visible = els.list.clientHeight > 0;
     if (!visible) listScrollNeedsRestore = true;
@@ -438,6 +454,12 @@ function setupNode(node) {
       scheduleListScrollRestore();
     }
     listVisible = visible;
+    // 可视高度变化才会改变可见行数，需要重算窗口；宽度变化不影响窗口范围，
+    // 拖动宽度时不必每帧重算（重排标签已经足够）
+    if (els.list.clientHeight !== lastListClientHeight) {
+      lastListClientHeight = els.list.clientHeight;
+      scheduleWindowUpdate();
+    }
     scheduleTagRelayout();
   });
   listResizeObserver.observe(els.list);
@@ -605,9 +627,14 @@ function setupNode(node) {
     }
     const card = findSelectedCard();
     if (!card) {
-      // 分帧构建期间卡片可能还没建到：只要还有填充任务在途就逐帧等待，
-      // 没有任务才按原逻辑处理（数据未加载或选中项不在当前筛选结果里）
-      if (attempt || ctx.hasPendingFills?.()) retry();
+      // 窗口化后卡片只在视口附近的窗口里：目标卡片不在窗口内时先按索引
+      // 把它的窗口撑开并滚过去，下一帧再走正常的居中/到位校验
+      if (ctx.revealPrompt?.(state.selectedId)) {
+        retry();
+        return;
+      }
+      // 数据未加载或选中项不在当前筛选结果里：已经在校正链上时再等几帧
+      if (attempt) retry();
       return;
     }
     initialScrollStarted = true;
@@ -657,7 +684,12 @@ function setupNode(node) {
 
     ctx.expandSelectedSection();
 
-    const card = findSelectedCard();
+    // 窗口化后目标卡片可能只在视口附近的窗口里，先按索引滚过去让它进入 DOM
+    let card = findSelectedCard();
+    if (!card) {
+      ctx.revealPrompt?.(id);
+      card = findSelectedCard();
+    }
     if (!card) {
       setStatus("当前提示词不在列表中");
       return;
@@ -1267,6 +1299,11 @@ function setupNode(node) {
     els.list.removeEventListener("pointermove", markListDragInput);
     els.list.removeEventListener("wheel", abandonInitialScroll);
     els.list.removeEventListener("pointerdown", abandonInitialScroll);
+    els.list.removeEventListener("scroll", scheduleWindowUpdate);
+    if (windowUpdateFrame) {
+      cancelAnimationFrame(windowUpdateFrame);
+      windowUpdateFrame = 0;
+    }
     styleObserver.disconnect();
     unregisterLayoutSync(syncLayout);
     listResizeObserver.disconnect();
