@@ -3,7 +3,7 @@
 from .nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
 from . import routes as _routes  # noqa: F401  导入即注册 HTTP 路由
 
-__version__ = "1.5.8"
+__version__ = "1.6.0"
 
 WEB_DIRECTORY = "./web"
 
