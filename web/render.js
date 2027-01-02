@@ -1155,6 +1155,12 @@ export function createRenderer(ctx) {
 
       const el = buildSection(section);
       if (entry) {
+        // 新建出来的分组是「空窗口」：上下占位块都是 0、也没有卡片，
+        // 直接替换会让这一组的真实高度瞬间塌到 0，列表 scrollHeight 骤减，
+        // 浏览器会把 scrollTop 钳制到新上限——这就是删卡片/改数据后
+        // 列表位置突然跳到别处的原因。先把整组高度放进下占位块再替换，
+        // 总高度保持不变，随后 updateWindows 再按窗口细化
+        setSpaceHeight(el._pbSpaceBottom, section.prompts.length * cardStep());
         entry.el.replaceWith(el);
       }
       sectionCache.set(section.key, { el, signature });
