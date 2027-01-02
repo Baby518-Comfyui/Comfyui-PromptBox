@@ -42,6 +42,8 @@
   --pb-font-scale: 1;
   /* 列表卡片专属字号比例：默认跟随全局比例，特大档位单独放大到 1.6 */
   --pb-card-font-scale: var(--pb-font-scale);
+  /* 卡片固定高度（像素）：窗口化靠它算占位块高度，render.js 会实测后重写此变量 */
+  --pb-card-h: 120px;
   --pb-thumb-w: 100px;
   --pb-thumb-h: 100px;
   --comfy-widget-min-height: 380px;
@@ -352,27 +354,83 @@
   color: var(--pb-success);
 }
 
+/* 滚动条改为自绘叠加层后，滚动容器不再占用宽度，改由外层承担弹性高度 */
+.pb-list-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
 .pb-list {
   flex: 1 1 auto;
   min-height: 0;
+  /* 行方向 flex 项默认 min-width:auto，长卡片会把列表撑出容器，允许收缩 */
+  min-width: 0;
   overflow-y: auto;
   /* 卡片切换子项时会重建节点，禁用浏览器滚动锚定，避免每次替换后列表位置偏移 */
   overflow-anchor: none;
-  /* 始终为滚动条预留空间，避免出现/消失时内容左右跳动 */
-  scrollbar-gutter: stable;
+  /* 原生滚动条隐藏：滑块太小不可拖，统一交给右侧的自绘滚动条 */
+  scrollbar-width: none;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-right: 2px;
+  /* 右侧留出与自绘滚动条等宽的内边距，滑块不会压住卡片和分组头按钮 */
+  padding-right: calc(12px * var(--pb-font-scale));
 }
 
-.pb-list::-webkit-scrollbar,
+.pb-list::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+/* 自绘滚动条：绝对定位贴右侧，只在自身宽度范围内接收指针事件，
+   不拦截列表区域的滚轮与点击；宽度跟随设置里的字号比例 */
+.pb-scrollbar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: calc(12px * var(--pb-font-scale));
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: calc(6px * var(--pb-font-scale));
+  /* 轨道覆盖在列表右侧预留的内边距上（不压卡片），
+     自身用默认光标并接管滚轮转发，只有滑块是可拖动的交互区 */
+  pointer-events: auto;
+  cursor: default;
+  z-index: 2;
+  /* 触屏拖动滑块时阻止页面/列表跟随手势滚动 */
+  touch-action: none;
+}
+
+/* 没有溢出时整个轨道隐藏，不占位也不挡点击 */
+.pb-scrollbar.pb-scrollbar-hidden {
+  display: none;
+}
+
+.pb-scrollbar-thumb {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  background: var(--pb-scrollbar);
+  border-radius: calc(6px * var(--pb-font-scale));
+  cursor: pointer;
+  /* 滑块单独接管指针事件与触屏拖动手势 */
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.pb-scrollbar-thumb:hover {
+  /* 提亮而非换色：亮/暗两套主题下方向都正确，也不用新增变量 */
+  filter: brightness(1.25);
+}
+
 .pb-editor-body::-webkit-scrollbar,
 .pb-stats-body::-webkit-scrollbar {
   width: 8px;
 }
 
-.pb-list::-webkit-scrollbar-thumb,
 .pb-editor-body::-webkit-scrollbar-thumb,
 .pb-stats-body::-webkit-scrollbar-thumb {
   background: var(--pb-scrollbar);
@@ -385,6 +443,8 @@
   grid-template-areas:
     "title title title"
     "thumb info actions";
+  /* 行高由内容决定，多余高度留在底部，避免行被拉伸后标题/内容错位 */
+  align-content: start;
   gap: 8px 12px;
   /* 顶部留白 7px + 1px 边框 = 8px，与标题行下方 8px 行距一致 */
   padding: 7px 6px 6px;
@@ -394,6 +454,14 @@
   cursor: pointer;
   /* 卡片内未显式设字号的元素（如收藏按钮）继承卡片专属比例 */
   font-size: calc(13px * var(--pb-card-font-scale));
+  /* 固定高度：窗口化占位块要按「卡片高 + 间距」精确撑起滚动高度。
+     这里不加 overflow:hidden，否则卡片内的子项下拉菜单会被裁掉，
+     内容溢出交给 .pb-info 裁剪 */
+  height: var(--pb-card-h);
+  flex: 0 0 auto;
+  /* 与 render.js 的 CARD_GAP 保持一致（间距从 flex gap 改成固定 margin，
+     首尾不会少算/多算一格，步长才是常量） */
+  margin-bottom: 6px;
 }
 
 .pb-card:hover {
@@ -467,6 +535,9 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* 卡片高度固定后，内容（极长的负向/标签行）超出部分在这里裁掉，
+     不能压到下一张卡片上 */
+  overflow: hidden;
 }
 
 .pb-card-title-row {
@@ -544,6 +615,9 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  /* 分组高度由「标题 + 占位块」算出来，不能被 flex 压缩，
+     否则窗口化的滚动高度会随视口变化 */
+  flex: 0 0 auto;
 }
 
 .pb-group-head {
@@ -680,8 +754,34 @@
 .pb-group-body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
   padding-left: 4px;
+  /* 高度完全由占位块 + 窗口卡片决定，禁止被压缩 */
+  flex: 0 0 auto;
+  /* 卡片间距改由 .pb-card 的 margin-bottom 提供：窗口化后占位块高度必须按
+     「卡片高 + 间距」的固定步长算，flex gap 在窗口首尾会少算一格，
+     滚动过程中总高度会抖动 */
+}
+
+/* 窗口化的上下占位块：只占高度不渲染内容，具体高度由 render.js 写入 */
+.pb-vspace {
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+/* 卡片高度一次性实测用：绝对定位移出可视区，且不受固定高度约束 */
+.pb-measure {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.pb-measure .pb-card {
+  height: auto;
+  margin-bottom: 0;
 }
 
 .pb-group-body[hidden] {
@@ -1003,6 +1103,17 @@
 .pb-stat-row span:last-child {
   flex: 0 0 auto;
   color: var(--pb-accent-text);
+}
+
+/* 标签分布：四列布局，可视高度固定为 5 行 */
+.pb-stats-tags-list {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: calc(13px * var(--pb-font-scale) + 12px);
+  max-height: calc((13px * var(--pb-font-scale) + 12px) * 5 + 4px * 4);
+}
+
+.pb-stats-tags-list .pb-stat-row {
+  overflow: hidden;
 }
 
 .pb-stats-empty {

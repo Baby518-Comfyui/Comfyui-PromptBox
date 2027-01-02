@@ -16,9 +16,17 @@ export function createRenderer(ctx) {
 
   const sectionCache = new Map();
 
-  // 在途的分帧填充任务数：选中卡片可能还没建到，
-  // 初始定位逻辑据此决定继续等待还是放弃
-  let pendingFills = 0;
+  // 卡片固定高度 + 固定间距：窗口化后上下占位块要靠「每行高度」撑起滚动高度，
+  // 所以卡片高度统一写成 --pb-card-h（见 measureCardHeight），间距也从 flex gap
+  // 改成卡片自身 margin-bottom，保证 step = 卡片高 + 间距 恒为常量
+  const CARD_GAP = 6; // 必须与 CSS 中 .pb-card 的 margin-bottom 一致
+  const DEFAULT_CARD_H = 120; // 与 CSS 里 --pb-card-h 的缺省值一致
+  // 实测后多留 2px：有/无负向提示词的卡片自然高度差 1~2px，留余量避免内容被裁
+  const CARD_H_MARGIN = 2;
+
+  let _cardH = 0;
+  // 上次实测用的字号/缩略图比例签名：只有它变了才重新实测，避免每帧量布局
+  let _cardKey = "";
 
   // Canvas 文本测量 + pb-root 变量缓存（不依赖 measureEl，不会被 body 上缺失的 CSS 变量坑）
   const _canvas = document.createElement("canvas");
@@ -62,7 +70,7 @@ export function createRenderer(ctx) {
     return width;
   }
 
-  function getInfoWidth() {
+  function measureInfoWidth() {
     const sampleCard = els.list.querySelector(".pb-card");
     if (sampleCard) {
       const info = sampleCard.querySelector(".pb-info");
@@ -72,6 +80,77 @@ export function createRenderer(ctx) {
     const listW = els.list.clientWidth || 600;
     const thumb = _thumbW;
     return listW - 12 - (listW >= 600 ? 80 : 60) - thumb;
+  }
+
+  // 批量建卡片（窗口更新）时复用同一轮量到的宽度：
+  // 在写阶段逐张读 clientWidth 会反复触发强制重排
+  let _infoW = 0;
+  let _infoWActive = false;
+
+  function getInfoWidth() {
+    return _infoWActive ? _infoW : measureInfoWidth();
+  }
+
+  function cardHeight() {
+    return _cardH || DEFAULT_CARD_H;
+  }
+
+  function cardStep() {
+    return cardHeight() + CARD_GAP;
+  }
+
+  // 卡片自然高度实测：离屏拼 1~2 张真实卡片（有/无负向各一张）量 offsetHeight，
+  // 取最大值加余量写成固定高度，占位块才能按固定步长精确撑起滚动高度。
+  // 卡片内容都是固定行数截断（标题 1 行、内容 5~6 行、负向 1 行、标签 1 行），
+  // 高度与宽度无关，所以拖动节点宽度不必重测，只有字号/缩略图比例变化才重测。
+  function measureCardHeight() {
+    const root =
+      els.list.closest(".pb-root") || document.querySelector(".pb-root");
+    if (!root) return false;
+    const cs = getComputedStyle(root);
+    // 样式表尚未生效（刚强刷、CSS 还在下载）时卡片没有 padding/grid，
+    // 量出来只有几十像素，一旦写进 --pb-card-h 就会把卡片永久压扁：
+    // 读不到 CSS 里的默认值就说明规则还没应用，本次直接放弃测量
+    if (!cs.getPropertyValue("--pb-card-h").trim()) return false;
+    const key = [
+      cs.getPropertyValue("--pb-card-font-scale"),
+      cs.getPropertyValue("--pb-thumb-w"),
+      cs.getPropertyValue("--pb-thumb-h"),
+    ].join("|");
+    if (key === _cardKey) return false;
+
+    // 样本固定成「有负向 + 有标签」的最坏情况，不依赖当前数据：
+    // 数据未加载时旧的空样本兜底只有标题和正文，量出来缺负向行与标签行
+    //（矮约 38px），一旦连同 _cardKey 一起缓存就不会再重测，卡片被永久压扁。
+    // 正文有 min-height（6 行 / 带负向 5 行），高度与内容长度、宽度无关
+    const samples = [
+      {
+        id: 0,
+        title: "测量标题",
+        content: "测量正文",
+        negative_content: "测量负向提示词",
+        tags: ["测量标签"],
+      },
+    ];
+
+    const probe = document.createElement("div");
+    probe.className = "pb-measure";
+    probe.style.width = `${Math.max(240, els.list.clientWidth || 600)}px`;
+    root.appendChild(probe);
+    let max = 0;
+    for (const sample of samples) {
+      const card = buildCard(sample);
+      probe.appendChild(card);
+      max = Math.max(max, card.offsetHeight);
+    }
+    probe.remove();
+    // 面板还没挂进文档时量不到高度：保留旧值，下次渲染再测
+    if (max <= 0) return false;
+
+    _cardKey = key;
+    _cardH = Math.round(max) + CARD_H_MARGIN;
+    root.style.setProperty("--pb-card-h", `${_cardH}px`);
+    return true;
   }
 
   // 按可用宽度给一行标签排布 chip，放不下的折叠为 +N
@@ -136,15 +215,18 @@ export function createRenderer(ctx) {
     }
   }
 
-  // 节点宽度变化后，按真实宽度重排所有可见卡片的标签行（+N 随宽度动态调整）
+  // 节点宽度变化后，按真实宽度重排卡片标签行（+N 随宽度动态调整）。
+  // 窗口化后列表里只有视口附近的卡片，这里天然只处理少量节点
   function relayoutTags() {
     refreshMetrics();
+    // 字号/缩略图比例变了会改变固定卡片高度，占位块高度也要跟着重算
+    if (measureCardHeight()) updateWindows();
     let sharedW = -1;
     for (const row of els.list.querySelectorAll(".pb-card-tags")) {
       // 折叠分组内的行不可见，等分组展开时再排
       if (!row._pbTags || row.offsetParent === null) continue;
       // 所有卡片等宽，标签行被拉伸铺满 .pb-info，量一次即可复用
-      if (sharedW < 0) sharedW = row.clientWidth || getInfoWidth();
+      if (sharedW < 0) sharedW = row.clientWidth || measureInfoWidth();
       layoutTagRow(row, row._pbTags, sharedW);
     }
   }
@@ -169,8 +251,13 @@ export function createRenderer(ctx) {
     hoverPreview.style.top = `${Math.max(8, top)}px`;
   }
 
+  // 触发当前悬停大图的卡片：卡片被窗口回收后节点直接摘除，
+  // 浏览器不会补发 mouseleave，只能靠这个引用判断是否该收起大图
+  let hoverCard = null;
+
   function showHoverPreview(event, src) {
     if (!src) return;
+    hoverCard = event?.currentTarget?.closest?.(".pb-card") || null;
     hoverPreview.innerHTML = "";
     const big = document.createElement("img");
     big.src = src;
@@ -181,7 +268,15 @@ export function createRenderer(ctx) {
   }
 
   function hideHoverPreview() {
+    hoverCard = null;
     hoverPreview.hidden = true;
+  }
+
+  // 悬停中的卡片已离开文档就收起大图，否则卡片被回收后大图会一直挂在屏幕上
+  function pruneHoverPreview() {
+    if (!hoverPreview.hidden && hoverCard && !hoverCard.isConnected) {
+      hideHoverPreview();
+    }
   }
 
   function attachThumbHover(img, src) {
@@ -758,118 +853,210 @@ export function createRenderer(ctx) {
     body.className = "pb-group-body";
     body.hidden = state.collapsed.has(section.key);
 
-    // 分帧构建卡片：大分组一次建上千张会阻塞几百毫秒，按批切到每帧执行，
-    // 首批同步构建（小分组行为不变、首屏立即可见），其余随帧推进
-    const FILL_BATCH = 60;
-    const fillBody = () => {
-      if (body.dataset.filled === "1") return;
-      // 令牌作废旧的分帧任务：分组重建、折叠后再展开等场景不会重复构建
-      const token = (wrap._pbFillToken = (wrap._pbFillToken || 0) + 1);
-      // 可能接着上次中断的半截内容，清空重来
-      body.textContent = "";
-      pendingFills += 1;
-      let index = 0;
-      let syncFirst = true;
-      const step = () => {
-        // 首批同步执行时分组还没挂进文档（buildSection 阶段，紧接着由
-        // renderList 挂载），连接性检查只对后续帧生效：
-        // 分组被移除/重建后及时停止，避免在已脱离文档的节点上白构建
-        if (
-          wrap._pbFillToken !== token ||
-          (!syncFirst && !body.isConnected)
-        ) {
-          pendingFills -= 1;
-          return;
-        }
-        syncFirst = false;
-        // 每帧取最新数据，填充期间的编辑在下一帧的卡片上生效
-        const prompts = wrap._pbSection.prompts;
-        const fragment = document.createDocumentFragment();
-        const end = Math.min(index + FILL_BATCH, prompts.length);
-        for (; index < end; index++) {
-          fragment.appendChild(buildCard(prompts[index]));
-        }
-        body.appendChild(fragment);
-        if (index < prompts.length) {
-          window.requestAnimationFrame(step);
-          return;
-        }
-        body.dataset.filled = "1";
-        pendingFills -= 1;
-        // 末批卡片补上分组选中态，并按真实宽度统一校正标签行
-        updateSelectionUI();
-        relayoutTags();
-      };
-      step();
-    };
-    // 缓存复用时 renderList 需要按 state.collapsed 校正展开/折叠状态，
-    // 展开要填充卡片，fillBody 挂在元素上供复用路径调用
-    wrap._pbFillBody = fillBody;
+    // 窗口化：上下占位块撑起本分组的滚动高度，只有视口附近的卡片进 DOM。
+    // 1500+ 条卡片全量入 DOM 时，改一次节点宽度都要重排上千个文本节点
+    const spaceTop = document.createElement("div");
+    spaceTop.className = "pb-vspace";
+    const spaceBottom = document.createElement("div");
+    spaceBottom.className = "pb-vspace";
+    body.append(spaceTop, spaceBottom);
 
-    if (!body.hidden) {
-      fillBody();
-    }
+    wrap._pbBody = body;
+    wrap._pbSpaceTop = spaceTop;
+    wrap._pbSpaceBottom = spaceBottom;
+    // 当前窗口内的卡片（顺序与数据一致）与窗口范围，供增量同步使用
+    wrap._pbCards = [];
+    wrap._pbWin = null;
 
     head.addEventListener("click", () => {
       const collapsed = state.collapsed.has(section.key);
+      arrow.classList.toggle("pb-collapsed", !collapsed);
       if (collapsed) {
         state.collapsed.delete(section.key);
-        fillBody();
-      } else {
-        state.collapsed.add(section.key);
+        body.hidden = false;
+        // 展开会把后面所有分组整体下移，它们的窗口位置全变了，
+        // 只重算本分组会让其它分组停在旧窗口（占位块高度与卡片错位），所以整片重算
+        updateWindows();
+        // 折叠期间节点宽度可能已变化，新卡片按真实宽度排一次标签
+        relayoutTags();
+        return;
       }
-      body.hidden = !collapsed;
-      arrow.classList.toggle("pb-collapsed", !collapsed);
-      // 折叠期间节点宽度可能已变化，展开时按真实宽度重排标签
-      if (collapsed) relayoutTags();
+      state.collapsed.add(section.key);
+      body.hidden = true;
+      // 折叠的分组不保留卡片节点，展开时按视口重建
+      clearWindow(wrap);
+      // 折叠会把后面所有分组整体上移，同样需要整片重算窗口
+      updateWindows();
     });
 
     wrap.append(head, body);
     return wrap;
   }
 
-  function syncSectionCards(body, prompts) {
-    const existing = new Map();
-    body.querySelectorAll(".pb-card").forEach((card) => {
-      existing.set(Number(card.dataset.id), card);
-    });
+  // 占位块高度写入：值没变就不碰样式，滚动时避免无意义的重算
+  function setSpaceHeight(el, height) {
+    const value = Math.max(0, Math.round(height));
+    if (el._pbSpaceH === value) return;
+    el._pbSpaceH = value;
+    el.style.height = `${value}px`;
+  }
 
-    const desired = [];
-    for (const prompt of prompts) {
+  // 清空窗口内的卡片（折叠分组用），占位块同时归零
+  function clearWindow(wrap) {
+    for (const card of wrap._pbCards || []) card.remove();
+    wrap._pbCards = [];
+    wrap._pbWin = null;
+    setSpaceHeight(wrap._pbSpaceTop, 0);
+    setSpaceHeight(wrap._pbSpaceBottom, 0);
+    pruneHoverPreview();
+  }
+
+  // 按滚动位置算出分组的窗口范围：视口上下各多留一屏，滚动时只增删边缘卡片
+  function computeWindow(wrap, scrollTop, viewH, listTop, step) {
+    const len = wrap._pbSection?.prompts.length || 0;
+    const body = wrap._pbBody;
+    // offsetTop 是布局坐标，不受 scrollTop 影响，且分组高度恒定（len*step），
+    // 所以每帧读一次分组级几何即可，不必碰任何卡片
+    const top = body.offsetTop - listTop;
+    const height = len * step;
+    const margin = viewH;
+    if (
+      !len ||
+      top >= scrollTop + viewH + margin ||
+      top + height <= scrollTop - margin
+    ) {
+      // 与本屏不相交的分组不保留卡片，避免滚完一圈后 DOM 又变回全量
+      return { start: 0, end: 0, len };
+    }
+    let start = Math.floor((scrollTop - margin - top) / step);
+    let end = Math.ceil((scrollTop + viewH + margin - top) / step);
+    start = Math.max(0, Math.min(len, start));
+    end = Math.max(start, Math.min(len, end));
+    return { start, end, len };
+  }
+
+  // 让窗口与数据一致：窗口外的旧卡片移除，窗口内内容变了的卡片替换，
+  // 其余卡片原地复用（窗口不变且数据签名不变时一次 DOM 写都不做）
+  function syncWindowCards(wrap, section, start, end) {
+    const prompts = section?.prompts || [];
+    const oldCards = wrap._pbCards || [];
+    const existing = new Map();
+    for (const card of oldCards) existing.set(Number(card.dataset.id), card);
+
+    const cards = [];
+    let rebuilt = false;
+    for (let i = start; i < end; i++) {
+      const prompt = prompts[i];
+      if (!prompt) continue;
       const id = Number(prompt.id);
       const signature = promptSignature(prompt);
       const card = existing.get(id);
       existing.delete(id);
       if (card && card.dataset.signature === signature) {
-        desired.push(card);
-      } else {
-        // 内容/激活子项变化时需要重建卡片，先移除旧节点，稍后按目标顺序插入
-        card?.remove();
-        desired.push(buildCard(prompt));
+        cards.push(card);
+        continue;
       }
+      // 内容/激活子项变化：先摘掉旧节点，稍后按目标顺序插入新节点
+      card?.remove();
+      cards.push(buildCard(prompt));
+      rebuilt = true;
     }
+    const stale = [...existing.values()];
+    for (const card of stale) card.remove();
+    // 刚摘掉的卡片可能正被鼠标悬停（滚动翻出视口时鼠标还停在原位），
+    // 节点没了就不会有 mouseleave，这里主动收起残留的大图
+    if (stale.length || rebuilt) pruneHoverPreview();
 
-    existing.forEach((card) => card.remove());
+    const unchanged =
+      !rebuilt &&
+      !stale.length &&
+      cards.length === oldCards.length &&
+      cards.every((card, index) => card === oldCards[index]);
+    wrap._pbCards = cards;
+    if (unchanged) return;
 
-    // 按目标顺序就地重排：之前逐个 appendChild 会把未变化的卡片先移到末尾，
-    // 导致被替换的新卡片留在开头，切换子项后条目跳到列表第一位
-    let cursor = body.firstElementChild;
-    for (const card of desired) {
+    // 按目标顺序就地插入（游标法只移动真正需要移动的卡片）
+    let cursor = wrap._pbSpaceTop.nextSibling;
+    for (const card of cards) {
       if (card === cursor) {
-        cursor = cursor.nextElementSibling;
-      } else {
-        body.insertBefore(card, cursor);
+        cursor = cursor.nextSibling;
+        continue;
       }
+      wrap._pbBody.insertBefore(card, cursor);
     }
+  }
+
+  function applyWindow(wrap, win) {
+    const step = cardStep();
+    setSpaceHeight(wrap._pbSpaceTop, win.start * step);
+    setSpaceHeight(wrap._pbSpaceBottom, (win.len - win.end) * step);
+    syncWindowCards(wrap, wrap._pbSection, win.start, win.end);
+    wrap._pbWin = win;
+  }
+
+  // 列表滚动/数据变化后重算所有展开分组的窗口。分组只有几十个，
+  // 但卡片可能上千：先一次性做完所有几何读取，再统一写 DOM，避免读写交错抖动
+  function updateWindows() {
+    const viewH = els.list.clientHeight;
+    if (!viewH) return;
+    const step = cardStep();
+    const scrollTop = els.list.scrollTop;
+    const listTop = els.list.offsetTop;
+
+    // 读阶段：只读分组级几何
+    const jobs = [];
+    for (const entry of sectionCache.values()) {
+      const wrap = entry.el;
+      const body = wrap._pbBody;
+      if (!body || body.hidden || !body.isConnected) continue;
+      jobs.push([wrap, computeWindow(wrap, scrollTop, viewH, listTop, step)]);
+    }
+    if (!jobs.length) return;
+
+    // 写阶段：先量一次信息区宽度供本轮新建卡片复用，再逐个分组落地
+    _infoW = measureInfoWidth();
+    _infoWActive = true;
+    try {
+      for (const [wrap, win] of jobs) applyWindow(wrap, win);
+    } finally {
+      _infoWActive = false;
+    }
+  }
+
+  // 把指定提示词所在的窗口撑开并把它滚到视口中部。首次载入定位选中项时，
+  // 目标卡片往往在窗口外（窗口只覆盖视口附近），拿不到节点就没法居中滚动，
+  // 这里先用「分组位置 + 索引 × 步长」反推滚动位置，再按新位置算窗口
+  function revealPrompt(promptId) {
+    const id = Number(promptId) || 0;
+    if (!id || !els.list.clientHeight) return false;
+    const prompt = state.prompts.find((item) => Number(item.id) === id);
+    if (!prompt) return false;
+    const entry = sectionCache.get(sectionKeyOf(prompt));
+    const body = entry?.el._pbBody;
+    if (!body || body.hidden) return false;
+    const prompts = entry.el._pbSection?.prompts || [];
+    const index = prompts.findIndex((item) => Number(item.id) === id);
+    if (index < 0) return false;
+
+    const target = body.offsetTop - els.list.offsetTop + index * cardStep();
+    els.list.scrollTop = Math.max(
+      0,
+      target - (els.list.clientHeight - cardHeight()) / 2
+    );
+    updateWindows();
+    return Boolean(body.querySelector(`.pb-card[data-id="${id}"]`));
   }
 
   function updateSectionEntry(el, section) {
     const count = el.querySelector(".pb-group-count");
     if (count) count.textContent = String(section.prompts.length);
 
-    const body = el.querySelector(".pb-group-body");
-    if (!body || body.hidden || body.dataset.filled !== "1") return;
-    syncSectionCards(body, section.prompts);
+    // 数据变化只同步当前窗口内的卡片；窗口外的卡片下次进入视口时
+    // 由 syncWindowCards 按最新数据重建，不做全量重排
+    const win = el._pbWin;
+    if (!win || !el._pbBody || el._pbBody.hidden) return;
+    const end = Math.min(win.end, section.prompts.length);
+    syncWindowCards(el, section, Math.min(win.start, end), end);
   }
 
   function renderList() {
@@ -909,8 +1096,10 @@ export function createRenderer(ctx) {
     const empty = els.list.querySelector(".pb-empty");
     if (empty) empty.remove();
 
-    // 一次渲染只读一次 computed style，供本轮所有 buildCard 复用
+    // 一次渲染只读一次 computed style，供本轮所有 buildCard 复用；
+    // 卡片固定高度也在这里按需实测（字号/缩略图比例没变时直接命中缓存）
     refreshMetrics();
+    measureCardHeight();
 
     const keys = new Set(ordered.map((section) => section.key));
     for (const [key, entry] of sectionCache) {
@@ -927,15 +1116,15 @@ export function createRenderer(ctx) {
         entry.el._pbSection = section;
         // 复用路径不会重建分组，折叠状态只在 buildSection/点击时写入 DOM，
         // state.collapsed 变化后（如 onConfigure 晚回填重新折叠）两者会脱节，
-        // 这里按 state 校正，展开前先填充卡片
-        const body = entry.el.querySelector(".pb-group-body");
+        // 这里按 state 校正；展开后的窗口统一交给本轮末尾的 updateWindows 填充
+        const body = entry.el._pbBody;
         const shouldCollapse = state.collapsed.has(section.key);
         if (body && body.hidden !== shouldCollapse) {
-          if (!shouldCollapse) entry.el._pbFillBody?.();
           body.hidden = shouldCollapse;
           entry.el
             .querySelector(".pb-group-arrow")
             ?.classList.toggle("pb-collapsed", shouldCollapse);
+          if (shouldCollapse) clearWindow(entry.el);
         }
         updateSectionEntry(entry.el, section);
         els.list.appendChild(entry.el);
@@ -950,6 +1139,8 @@ export function createRenderer(ctx) {
       els.list.appendChild(el);
     }
 
+    // 分组挂载完成后才知道真实位置和列表可视高度，这时算窗口才准确
+    updateWindows();
     updateSelectionUI();
     // 列表为空时构建的卡片用的是估算宽度，渲染完成后用实测宽度统一校正
     relayoutTags();
@@ -967,7 +1158,8 @@ export function createRenderer(ctx) {
     renderSort,
     renderList,
     relayoutTags,
+    updateWindows,
+    revealPrompt,
     activateVariant,
-    hasPendingFills: () => pendingFills > 0,
   };
 }

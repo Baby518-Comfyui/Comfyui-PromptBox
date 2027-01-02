@@ -38,7 +38,10 @@ export const PANEL_HTML = `
       <button class="pb-btn pb-primary pb-add" type="button">+ 新增</button>
     </div>
     <div class="pb-status"></div>
-    <div class="pb-list"></div>
+    <div class="pb-list-wrap">
+      <div class="pb-list"></div>
+      <div class="pb-scrollbar" aria-hidden="true"><div class="pb-scrollbar-thumb"></div></div>
+    </div>
     <div class="pb-editor" hidden>
       <div class="pb-editor-head">
         <span class="pb-editor-title">新增提示词</span>
@@ -290,7 +293,11 @@ export function queryElements(root) {
     statsOpen: root.querySelector(".pb-stats-open"),
     add: root.querySelector(".pb-add"),
     status: root.querySelector(".pb-status"),
+    listWrap: root.querySelector(".pb-list-wrap"),
     list: root.querySelector(".pb-list"),
+    // 自绘滚动条：原生滚动条滑块无法限制最小高度，改由脚本计算尺寸与位置
+    scrollbar: root.querySelector(".pb-scrollbar"),
+    scrollbarThumb: root.querySelector(".pb-scrollbar-thumb"),
     editor: root.querySelector(".pb-editor"),
     editorTitle: root.querySelector(".pb-editor-title"),
     editorMessage: root.querySelector(".pb-editor-message"),
