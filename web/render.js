@@ -666,6 +666,11 @@ export function createRenderer(ctx) {
       const result = await setPromptActive(prompt.id, index);
       const updated = result.prompt;
       if (!updated) return null;
+      // 切换子项会重建这张卡片：卡片的占位块、分组高度会瞬时重算，
+      // 浏览器可能在这一刻钳制或清零 scrollTop（Vue 重挂载 DOM 也会清零），
+      // 表现为"卡片位置突然跳一下"。用户此刻并没有滚动列表，
+      // 记下切换前的位置，渲染完若被改动就还原
+      const scrollBefore = els.list.scrollTop;
       // 就地更新列表数据（位置不变，保持滚动与展开状态）
       Object.assign(prompt, {
         active_index: updated.active_index,
@@ -686,6 +691,7 @@ export function createRenderer(ctx) {
         ctx.syncPreviewVariant?.(prompt.id, updated.active_index);
       }
       renderList();
+      pinListScroll(scrollBefore);
       return updated;
     } catch (error) {
       ctx.setStatus(error.message);
@@ -956,9 +962,11 @@ export function createRenderer(ctx) {
         cards.push(card);
         continue;
       }
-      // 内容/激活子项变化：先摘掉旧节点，稍后按目标顺序插入新节点
-      card?.remove();
-      cards.push(buildCard(prompt));
+      // 内容/激活子项变化：原位替换旧节点，避免先摘后插期间
+      // 分组高度瞬时变矮、浏览器把贴底的 scrollTop 钳制上去
+      const next = buildCard(prompt);
+      if (card) card.replaceWith(next);
+      cards.push(next);
       rebuilt = true;
     }
     const stale = [...existing.values()];
@@ -992,6 +1000,20 @@ export function createRenderer(ctx) {
     setSpaceHeight(wrap._pbSpaceBottom, (win.len - win.end) * step);
     syncWindowCards(wrap, wrap._pbSection, win.start, win.end);
     wrap._pbWin = win;
+  }
+
+  // 把列表固定在指定滚动位置：卡片重建期间浏览器可能钳制 scrollTop，
+  // Vue 重挂载 DOM 还会把它清零，两种都会让用户看到"位置跳一下"。
+  // 同帧校验一次，下一帧再复核一次（清零通常发生在渲染提交之后）
+  function pinListScroll(top) {
+    const restore = () => {
+      if (Math.abs(els.list.scrollTop - top) < 1) return false;
+      els.list.scrollTop = top;
+      updateWindows();
+      return true;
+    };
+    if (restore()) return;
+    window.requestAnimationFrame(restore);
   }
 
   // 列表滚动/数据变化后重算所有展开分组的窗口。分组只有几十个，
