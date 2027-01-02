@@ -1280,11 +1280,13 @@ function setupNode(node) {
 
   function handleWheelCapture(event) {
     if (!isPointerInsideNode(event)) return;
-    // 捕获阶段就 stopPropagation，节点内其它 wheel 监听一律收不到。
+    // 捕获阶段就 stopPropagation，节点内其它 wheel 监听一律收不到，
+    // 其中也包括列表自己的 markListUserInput：不在这里补记，
+    // 滚轮滚到顶部就会被 rememberListScroll 误判成"浏览器把位置清零"并弹回
+    markListUserInput();
     // 滚轮落在自绘滚动条那条 12px 窄轨道上时目标不是列表，浏览器不会滚列表，
     // 所以必须在这里直接转发，否则"鼠标移到右边滚不动"
     if (event.deltaY && els.scrollbar.contains(event.target)) {
-      markListUserInput();
       els.list.scrollTop += event.deltaY;
     }
     event.stopPropagation();
